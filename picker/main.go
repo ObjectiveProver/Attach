@@ -1,0 +1,86 @@
+// attach-picker: choose an attach session when a terminal opens.
+// Copyright (c) 2026 Jaime Hernandez, ISC license, see LICENSE.
+//
+//	attach-picker [host ...]
+//
+// Lists the given hosts that run attach, and their sessions as host:name.
+// Enter opens the highlighted entry: a host opens its session named below.
+// To open another, type host:name and press Enter: it goes to ssh as is,
+// so any ssh destination works, listed or not. A bare host (or host:)
+// opens the session named below, :name goes to the first listed host.
+// Detaching brings the list back; Esc leaves for a normal shell.
+//
+// Hosts are ssh destinations, "local" is this machine. Without arguments
+// $ATTACH_HOSTS is used, else this machine if attach runs here, else none:
+// then the list is empty and you type where to go. Needs key based ssh
+// logins for remote hosts. Meant as a terminal's startup command, e.g.
+// for Ghostty:
+//
+//	command = /usr/local/bin/attach-picker
+//
+// Keep the name attach-picker: it runs `attach` for local sessions.
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"syscall"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+// session opened when only a host is given
+const defaultSession = "main"
+
+func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "-h" || os.Args[1] == "--help") {
+		fmt.Println("usage: attach-picker [host ...]")
+		fmt.Println("hosts are ssh destinations, \"local\" is this machine; default $ATTACH_HOSTS")
+		return
+	}
+
+	// terminals may start this without the login shell's PATH
+	home, _ := os.UserHomeDir()
+	os.Setenv("PATH", "/opt/homebrew/bin:/usr/local/bin:"+home+"/.local/bin:"+os.Getenv("PATH"))
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+
+	hosts := os.Args[1:]
+	if len(hosts) == 0 {
+		hosts = strings.Fields(os.Getenv("ATTACH_HOSTS"))
+	}
+	if len(hosts) == 0 {
+		// without hosts only this machine is listed, if attach runs here
+		if _, err := exec.LookPath("attach"); err == nil && !isSelf() {
+			hosts = []string{"local"}
+		}
+	}
+	// installed as "attach", listing local sessions would start the
+	// picker again and again
+	if slices.Contains(hosts, "local") && isSelf() {
+		fmt.Fprintln(os.Stderr, "attach-picker: installed as 'attach', it would run itself; rename it to attach-picker")
+		loginShell(shell)
+	}
+
+	// Esc, or any failure, leaves for a shell
+	if _, err := tea.NewProgram(newModel(hosts, shell, defaultSession)).Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "attach-picker:", err)
+	}
+	loginShell(shell)
+}
+
+// loginShell replaces the picker with a login shell, so the terminal
+// stays usable whatever happened.
+func loginShell(shell string) {
+	path, err := exec.LookPath(shell)
+	if err == nil {
+		err = syscall.Exec(path, []string{shell, "-l"}, os.Environ())
+	}
+	fmt.Fprintln(os.Stderr, "attach-picker:", err)
+	os.Exit(1)
+}

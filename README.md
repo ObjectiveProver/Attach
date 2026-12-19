@@ -51,16 +51,17 @@ Attach comes as two ready to use files, and installing means copying them:
 
 - `bin/attach`, the program, goes on every machine where sessions run. It
   is a static binary for x86-64 Linux that doesn't depend on any library.
-- `bin/attach-picker`, the optional [session picker](#session-picker), goes
-  on the machine where your terminal app runs (Linux or macOS). It is a
-  shell script.
+- `attach-picker`, the optional [session picker](#session-picker), goes
+  on the machine where your terminal app runs. It is a self-contained
+  binary too, in a folder for each platform: `bin/darwin-arm64/` for
+  Apple Silicon Macs, `bin/linux-amd64/` for x86-64 Linux.
 
 ```
 # Install `attach` binary
 sudo install -m 0755 bin/attach /usr/local/bin/attach
 
-# Install session picker
-mkdir -p ~/.local/bin && cp bin/attach-picker ~/.local/bin/
+# Install session picker (on a Mac; use bin/linux-amd64 on Linux)
+mkdir -p ~/.local/bin && cp bin/darwin-arm64/attach-picker ~/.local/bin/
 ```
 
 The manual page (`man attach`) is not part of this: it is installed with
@@ -128,18 +129,30 @@ details.
 
 ## Session picker
 
-`bin/attach-picker` opens every new terminal window straight into a list of
+`attach-picker` opens every new terminal window straight into a list of
 your sessions, across several machines:
 
 ```
+ ❯ filter, or type host:name, host or :name
+ ──────────────────────────────────────────────────────────────────
   claude-vm
-  claude-vm:claude
+    claude                                  attached  Dec 19 18:01
+    main                                              Dec 19 09:30
   my-server
-  my-server:build
-> my-server:work
-  Enter: attach · new: host:name, host (session main) or :name (on claude-vm) · Esc: shell
-session>
+▌   work                                              Dec 18 09:12
+    build                                     exited  Dec 17 22:40
+  old-box                                                  ssh failed
+
+ → my-server:work
+ enter attach · tab edit · ctrl+r refresh · esc shell
 ```
+
+Sessions are listed under their host, most recently used first, with
+when they started (in the host's time) and whether another terminal is
+attached to them. Hosts are asked all at once and fill in as they answer;
+one that can't be reached or doesn't run `attach` stays in the list,
+dimmed, with the reason. Typing filters the list (fuzzy, like fzf), and
+the line under it always says what Enter will open.
 
 - **Enter** attaches to the highlighted session. On a host, it opens that
   host's `main` session, creating it if needed.
@@ -152,24 +165,27 @@ session>
   own `HostName`), or a name that resolves (`/etc/hosts`, DNS, Tailscale's
   MagicDNS...). For any other host that matches a listed session, such as
   one only reachable through a jump host, end it with `:`, e.g. `box.lan:`.
+- **Tab** copies the highlighted entry into the filter, to edit it into
+  a new `host:name`.
+- **Up/Down** (or Ctrl+P/Ctrl+N) and Page Up/Down move, **Ctrl+R** asks
+  the hosts again.
 - **Detaching** brings the list back, so the window stays open.
-- **Esc** gives you a normal shell instead.
+- **Esc** (or Ctrl+C) gives you a normal shell instead.
 
-The picker runs on the machine where your terminal app runs (it works on
-Linux and macOS) and reaches the others over SSH. It needs:
+The picker runs on the machine where your terminal app runs (macOS on
+Apple Silicon, or x86-64 Linux) and reaches the others over SSH. It
+needs:
 
-- [fzf](https://github.com/junegunn/fzf) on that machine (`brew install fzf`,
-  `sudo apt install fzf`).
 - `attach` installed on the machines you open sessions on.
 - SSH logins with keys (no password prompts) to the remote machines.
 
-Copy the script to your terminal's machine (see [Install](#install)), e.g.
-to `~/.local/bin/attach-picker`, and make it your terminal's startup command.
-It needs no configuration: what you type goes to `ssh` as is, so
+Copy the binary to your terminal's machine (see [Install](#install)),
+e.g. to `~/.local/bin/attach-picker`, and make it your terminal's startup
+command. It needs no configuration: what you type goes to `ssh` as is, so
 `my-server` or `my-server:work` connects just like `ssh my-server` would,
-aliases from `~/.ssh/config` included. The list uses your terminal
-theme's colors (fzf's 16 color scheme), so it follows theme changes;
-colors set in `FZF_DEFAULT_OPTS` don't apply to it.
+aliases from `~/.ssh/config` included. The picker only uses your terminal
+theme's 16 colors, its default foreground and background, and bold or
+dim text, so it matches the theme and follows theme changes.
 Without hosts the list shows the
 terminal's own machine as `local` if `attach` runs there (Linux), and is
 empty otherwise (macOS).
@@ -178,11 +194,11 @@ To have machines and their sessions listed, pass them as arguments
 (`attach-picker my-server claude-vm`) or set
 `ATTACH_HOSTS="my-server claude-vm"`. Names are SSH destinations, and
 `local` is the terminal's machine (Linux only, as that's where `attach`
-runs). Hosts are asked all at once; one that doesn't answer within 3
-seconds, asks for a password or doesn't have `attach` is left out of the
-list. Sessions are started with a login shell (`$SHELL -l`) on the
-target machine. The `main` name used for a bare host is set at the top
-of the script.
+runs). A host that doesn't connect within 3 seconds, asks for a password
+or doesn't have `attach` is shown as failed, and `:name` goes to the
+first host, in the order given, that answered. Sessions are started with
+a login shell (`$SHELL -l`) on the target machine. The `main` name used
+for a bare host is set at the top of `picker/main.go`.
 
 ### Ghostty
 
@@ -199,7 +215,7 @@ first window when Ghostty starts, and a plain shell in the others, use
 
 Things that matter here:
 
-- **Keep the name `attach-picker`.** Don't install the script as
+- **Keep the name `attach-picker`.** Don't install the picker as
   `attach`: the picker runs `attach` itself to list `local` sessions, and
   it would end up running itself in a loop. (The picker detects this and
   leaves `local` out, or, if you listed `local`, says so and gives you a
@@ -207,7 +223,8 @@ Things that matter here:
 - **Use the full path.** Ghostty doesn't start the command through your
   login shell, so `~` and your shell's `PATH` aren't available. The picker
   itself adds `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`
-  to its `PATH` to find `fzf` and `ssh`.
+  to its `PATH` to find `attach` and `ssh`, and passes it on to the
+  shell Esc opens.
 
 Other terminals have the same kind of setting, e.g. `shell` in kitty or
 `terminal.shell` in Alacritty.
@@ -230,6 +247,18 @@ To change defaults such as the detach key or the replay buffer size
 (`REPLAY_BUFFER_SIZE`, 0 turns replay off), edit the settings at the top
 of `attach.c` and run `make` again.
 
+The session picker is written in Go (`picker/`, using Bubble Tea) and
+needs [Go](https://go.dev/dl/) to build:
+
+```
+make picker
+```
+
+This builds `bin/darwin-arm64/attach-picker` and
+`bin/linux-amd64/attach-picker`, both without cgo, so any machine with
+Go builds both. Add a platform to `PICKER_PLATFORMS` in the `Makefile`
+to build more.
+
 For development:
 
 - `make debug` builds `./attach` with debug output: run
@@ -240,6 +269,8 @@ For development:
   terminal whose input stays open, and uses its own temporary session
   folder. Run under `script` with its input from `/dev/null`, the attached
   awk test fails with a `^@`: see the note at the top of `testsuite.sh`.
+  It runs the picker's Go tests first (`make test-picker` runs only
+  those).
 
 ## License
 
