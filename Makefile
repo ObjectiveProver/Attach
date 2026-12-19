@@ -8,15 +8,31 @@ LDFLAGS_STD ?= -lc -lutil
 STRIP ?= strip
 INSTALL ?= install
 
+# attach runs only on Linux: on macOS, where only the terminal runs, the
+# install is just the picker, for your user in ~/.local/bin (under sudo,
+# still the home of whoever ran sudo, which checkdest then refuses)
+OS := $(shell uname -s)
+ifeq (${OS},Darwin)
+PREFIX ?= $(shell eval echo ~$$SUDO_USER)/.local
+INSTALL_ATTACH =
+else
 PREFIX ?= /usr/local
+INSTALL_ATTACH = yes
+endif
 SHAREDIR ?= ${PREFIX}/share
 MANPREFIX ?= ${SHAREDIR}/man
 
 # the zsh completion is installed only when zsh is the login shell, under
-# sudo that of the user who ran sudo; packagers can pass LOGIN_SHELL=zsh
+# sudo that of the user who ran sudo (getent on Linux, dscl on macOS, as
+# sudo sets SHELL to root's); packagers can pass LOGIN_SHELL=zsh
 LOGIN_SHELL := $(shell s=; test -n "$$SUDO_USER" && \
-	s=$$(getent passwd "$$SUDO_USER" | cut -d: -f7); echo "$${s:-$$SHELL}")
-ZSH_COMPLETION = $(if $(filter zsh,$(notdir ${LOGIN_SHELL})),${DESTDIR}${SHAREDIR}/zsh/site-functions/_attach)
+	s=$$( (getent passwd "$$SUDO_USER" || \
+		dscl . -read "/Users/$$SUDO_USER" UserShell) 2>/dev/null | \
+		sed 's/.*[:[:space:]]//'); echo "$${s:-$$SHELL}")
+ZSH_COMPLETION = $(if ${INSTALL_ATTACH},$(if $(filter zsh,$(notdir ${LOGIN_SHELL})),${DESTDIR}${SHAREDIR}/zsh/site-functions/_attach))
+# what install puts in place besides the picker
+ATTACH_FILES = $(if ${INSTALL_ATTACH},${DESTDIR}${PREFIX}/bin/attach \
+	${DESTDIR}${MANPREFIX}/man1/attach.1 ${ZSH_COMPLETION})
 
 SRC = attach.c
 # the release binary, kept in the repository so it can be installed by copying
@@ -28,9 +44,12 @@ GO ?= go
 PICKER_PLATFORMS = darwin-arm64 linux-amd64
 PICKER_BINS = $(foreach p,${PICKER_PLATFORMS},bin/$p/attach-picker)
 PICKER_SRC = $(wildcard picker/*.go) picker/go.mod picker/go.sum
-# the picker for the machine make runs on, e.g. linux-amd64
-PICKER_HERE := $(shell echo "$$(uname -s)-$$(uname -m)" | tr A-Z a-z | \
-	sed 's/x86_64$$/amd64/; s/aarch64$$/arm64/')
+# the picker for the machine make runs on, e.g. linux-amd64; under Rosetta
+# uname -m says x86_64 on Apple Silicon, so macOS is asked for the hardware
+PICKER_HERE := $(shell os=$$(uname -s | tr A-Z a-z); arch=$$(uname -m); \
+	test "$$os" = darwin && \
+		test "$$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 && arch=arm64; \
+	echo "$$os-$$arch" | sed 's/x86_64$$/amd64/; s/aarch64$$/arm64/')
 
 all: ${BIN}
 
@@ -82,19 +101,42 @@ dist: clean
 	@echo creating dist tarball
 	@git archive --prefix=attach-${VERSION}/ -o attach-${VERSION}.tar.gz HEAD
 
-installdirs:
-	@${INSTALL} -d ${DESTDIR}${PREFIX}/bin \
-		${DESTDIR}${MANPREFIX}/man1
+# under sudo, refuses a destination in the home folder of the user who ran
+# sudo, as the files and folders made there would belong to root and a
+# later install without sudo could not replace them; and refuses a ~ left
+# unexpanded (zsh leaves the one in PREFIX=~/.local), which sudo's shell
+# would take as root's home on Linux and maybe as the user's on macOS
+checkdest:
+	@test -n "$$SUDO_USER" && test "$$(id -u)" = 0 || exit 0; \
+	home=$$(eval echo "~$$SUDO_USER"); \
+	for d in "${DESTDIR}${PREFIX}" "${DESTDIR}${MANPREFIX}" "${DESTDIR}${SHAREDIR}"; do \
+		case "$$d" in \
+		*~*) echo "$$d: give the folder without ~, e.g. PREFIX=\$$HOME/.local"; exit 1;; \
+		"$$home"|"$$home"/*) echo "$$d is in $$home: install there without sudo"; exit 1;; \
+		esac; \
+	done
 
-# copies the already built binaries, it never builds: attach, the picker
-# for this machine if there is one, and the zsh completion when zsh is
-# the login shell. Asks once before replacing installed files,
-# without a terminal (scripts, packaging) they are replaced
+installdirs: checkdest
+	@${INSTALL} -d ${DESTDIR}${PREFIX}/bin \
+		$(if ${INSTALL_ATTACH},${DESTDIR}${MANPREFIX}/man1)
+
+# copies the already built binaries, it never builds: on Linux attach, its
+# manual page, the picker for this machine if there is one, and the zsh
+# completion when zsh is the login shell; on macOS only the picker. Asks
+# once before replacing installed files, without a terminal (scripts,
+# packaging) they are replaced. Then warns when another copy that comes
+# first in PATH would run instead (not under sudo, whose PATH is not yours)
 install: installdirs
-	@test -x ${BIN} || { echo "${BIN} is missing, run make first"; exit 1; }
+	@if test -n "${INSTALL_ATTACH}"; then \
+		test -x ${BIN} || { echo "${BIN} is missing, run make first"; exit 1; }; \
+	else \
+		test -x bin/${PICKER_HERE}/attach-picker || \
+			{ echo "no attach-picker for ${PICKER_HERE}, nothing installed"; exit 1; }; \
+	fi
 	@existing=; \
-	for f in ${DESTDIR}${PREFIX}/bin/attach ${DESTDIR}${PREFIX}/bin/attach-picker \
-		${DESTDIR}${MANPREFIX}/man1/attach.1 ${ZSH_COMPLETION}; do \
+	for f in ${ATTACH_FILES} ${DESTDIR}${PREFIX}/bin/attach-picker; do \
+		case "$$f" in */attach-picker) \
+			test -x bin/${PICKER_HERE}/attach-picker || continue;; esac; \
 		test -e "$$f" && existing="$$existing $$f"; \
 	done; \
 	if test -n "$$existing" && test -t 0; then \
@@ -103,20 +145,28 @@ install: installdirs
 		read answer; \
 		case "$$answer" in [nN]*) echo "nothing installed"; exit 1;; esac; \
 	fi
-	@echo installing attach to ${DESTDIR}${PREFIX}/bin
-	@${INSTALL} -m 0755 ${BIN} ${DESTDIR}${PREFIX}/bin/attach
+	@test -z "${INSTALL_ATTACH}" || { \
+		echo installing attach to ${DESTDIR}${PREFIX}/bin; \
+		${INSTALL} -m 0755 ${BIN} ${DESTDIR}${PREFIX}/bin/attach; }
 	@if test -x bin/${PICKER_HERE}/attach-picker; then \
 		echo installing attach-picker to ${DESTDIR}${PREFIX}/bin; \
 		${INSTALL} -m 0755 bin/${PICKER_HERE}/attach-picker ${DESTDIR}${PREFIX}/bin/attach-picker; \
 	else \
 		echo "no attach-picker for ${PICKER_HERE}, not installed"; \
 	fi
-	@echo installing manual page to ${DESTDIR}${MANPREFIX}/man1
-	@sed "s/VERSION/${VERSION}/g" < attach.1 > ${DESTDIR}${MANPREFIX}/man1/attach.1
-	@chmod 644 ${DESTDIR}${MANPREFIX}/man1/attach.1
+	@test -z "${INSTALL_ATTACH}" || { \
+		echo installing manual page to ${DESTDIR}${MANPREFIX}/man1; \
+		sed "s/VERSION/${VERSION}/g" < attach.1 > ${DESTDIR}${MANPREFIX}/man1/attach.1 && \
+		chmod 644 ${DESTDIR}${MANPREFIX}/man1/attach.1; }
 	@test -z "${ZSH_COMPLETION}" || { \
 		echo installing zsh completion file to ${DESTDIR}${SHAREDIR}/zsh/site-functions; \
 		${INSTALL} -Dm644 contrib/attach.zsh ${ZSH_COMPLETION}; }
+	@test -z "${DESTDIR}" && test "$$(id -u)" != 0 || exit 0; \
+	for c in $(if ${INSTALL_ATTACH},attach) attach-picker; do \
+		f=${PREFIX}/bin/$$c; test -e "$$f" || continue; \
+		p=$$(command -v $$c) || { echo "note: ${PREFIX}/bin is not in your PATH"; continue; }; \
+		test "$$p" -ef "$$f" || echo "warning: $$p comes first in your PATH, it runs instead of $$f"; \
+	done
 
 uninstall:
 	@echo removing executable file from ${DESTDIR}${PREFIX}/bin
@@ -126,4 +176,4 @@ uninstall:
 	@echo removing zsh completion file from ${DESTDIR}${SHAREDIR}/zsh/site-functions
 	@rm -f ${DESTDIR}${SHAREDIR}/zsh/site-functions/_attach
 
-.PHONY: all static picker clean debug test test-picker dist install installdirs uninstall
+.PHONY: all static picker clean debug test test-picker dist checkdest install installdirs uninstall

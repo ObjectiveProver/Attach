@@ -60,7 +60,7 @@ Attach comes as two ready to use files, and installing means copying them:
 # Install `attach` binary
 sudo install -m 0755 bin/attach /usr/local/bin/attach
 
-# Install session picker (on a Mac; use bin/linux-amd64 on Linux)
+# Install session picker (on a Mac, or `make install`; use bin/linux-amd64 on Linux)
 mkdir -p ~/.local/bin && cp bin/darwin-arm64/attach-picker ~/.local/bin/
 ```
 
@@ -80,12 +80,16 @@ ssh -t my-server sudo install -m 0755 /tmp/attach /usr/local/bin/attach
 Check it with `attach -v`. For other CPU architectures (e.g. arm64) build
 it on such a machine, see [Build](#build).
 
-For convenience, `sudo make install` copies both files to `/usr/local/bin`
-and adds the manual page (`man attach`), plus zsh completion when zsh is
-your login shell; `make install PREFIX=$HOME/.local` installs for your user
-only, without `sudo`. It only copies, it never compiles anything, and asks
-before replacing files that are already installed. `make uninstall`
-removes everything again.
+For convenience, on Linux `sudo make install` copies both files to
+`/usr/local/bin` and adds the manual page (`man attach`), plus zsh
+completion when zsh is your login shell; `make install PREFIX=$HOME/.local`
+installs for your user only, without `sudo`. On a Mac `make install`, without
+`sudo`, copies only the picker, to `~/.local/bin`: `attach` itself runs only
+on Linux. It only copies, it never compiles anything, asks before replacing
+files that are already installed, and warns when another copy earlier in
+your `PATH` would run instead. It refuses `sudo` with a folder in your home,
+which would leave files there that belong to root. `make uninstall` removes
+everything again.
 
 ## Use
 
