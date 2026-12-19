@@ -32,7 +32,8 @@ Tanner, with these changes:
   can scroll up through their output.
 - **Your terminal is left clean on detach.** Modes the program enabled are
   switched off again, so the shell you return to doesn't receive garbled
-  keys.
+  keys, and the window title from before attaching comes back (in
+  terminals with a title stack, such as xterm).
 - **It starts your shell** when no command is given.
 - **One static binary** that runs on any x86-64 Linux, nothing to install
   with it.
@@ -173,7 +174,10 @@ the line under it always says what Enter will open.
   a new `host:name`.
 - **Up/Down** (or Ctrl+P/Ctrl+N) and Page Up/Down move, **Ctrl+R** asks
   the hosts again.
-- **Detaching** brings the list back, so the window stays open.
+- **Detaching** brings the list back, so the window stays open. The
+  window or tab title follows: it is `attach` while the list is shown,
+  and `host:name` in a session until a program there (such as your
+  shell's prompt) sets its own.
 - **Esc** (or Ctrl+C) gives you a normal shell instead.
 
 The picker runs on the machine where your terminal app runs (macOS on

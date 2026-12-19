@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // session is one line of attach's session list.
@@ -159,6 +163,28 @@ func openCommand(t target, shell string) *exec.Cmd {
 	// host and name are validated, so single quotes suffice
 	return exec.Command("ssh", "-t", "--", t.Host,
 		"attach -- '"+t.Name+"' \"$SHELL\" -l")
+}
+
+// titled runs a session command after setting the terminal title, so
+// the tab names the session rather than staying blank. (Bubble Tea
+// clears the picker's title when it hands over the terminal.)
+type titled struct {
+	*exec.Cmd
+	title string
+}
+
+func (c titled) SetStdin(r io.Reader)  { c.Stdin = r }
+func (c titled) SetStdout(w io.Writer) { c.Stdout = w }
+func (c titled) SetStderr(w io.Writer) { c.Stderr = w }
+
+func (c titled) Run() error {
+	// what tea.ExecProcess does too: the token resumes the picker, not
+	// the session
+	c.Env = slices.DeleteFunc(c.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, ansi.ProgramResumeTokenEnv+"=")
+	})
+	io.WriteString(c.Stdout, ansi.SetWindowTitle(c.title))
+	return c.Cmd.Run()
 }
 
 // isSelf tells whether the attach found in PATH is this program, which

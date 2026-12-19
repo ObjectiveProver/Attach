@@ -368,8 +368,8 @@ func (m *model) open() tea.Cmd {
 		m.status = err.Error()
 		return nil
 	}
-	cmd := openCommand(t, m.shell)
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return openedMsg{t, err} })
+	cmd := titled{openCommand(t, m.shell), t.String()}
+	return tea.Exec(cmd, func(err error) tea.Msg { return openedMsg{t, err} })
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -536,6 +536,8 @@ func (m model) View() tea.View {
 
 	v := tea.NewView(b.String())
 	v.AltScreen = true
+	// set again when a session returns, so its title doesn't stay
+	v.WindowTitle = pickerTitle
 	return v
 }
 

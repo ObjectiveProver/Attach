@@ -21,6 +21,12 @@ static bool client_recv_packet(Packet *pkt) {
 	return false;
 }
 
+/* The window and icon titles are pushed onto the terminal's title stack on
+ * attach and popped on detach, so the title the application set does not
+ * stay. Terminals without a title stack ignore both. */
+#define TERMINAL_SETUP \
+	"\033[22;0t"                     /* push window and icon title */
+
 /* Undo what the application may have changed in the terminal, so the shell
  * the client returns to is not left with e.g. the kitty keyboard protocol or
  * mouse reporting enabled. Kitty keyboard flags are kept per screen, so they
@@ -41,7 +47,8 @@ static bool client_recv_packet(Packet *pkt) {
 	"\033[?2004l"                    /* bracketed paste */ \
 	"\033[?2026l"                    /* synchronized output */ \
 	"\033[?2031l\033[?2048l"         /* colour scheme and resize reports */ \
-	"\033[?7h\033[?25h\033[0 q\033[0m" /* wrapping, cursor, attributes */
+	"\033[?7h\033[?25h\033[0 q\033[0m" /* wrapping, cursor, attributes */ \
+	"\033[23;0t"                     /* pop window and icon title */
 
 /* how long to wait for the terminal to answer when the client exits */
 #define TERMINAL_DRAIN_TIMEOUT_MS 1000
@@ -156,6 +163,8 @@ static void client_setup_terminal(void) {
 		registered = true;
 	}
 	terminal_setup = true;
+	fputs(TERMINAL_SETUP, stdout);
+	fflush(stdout);
 
 	cur_term = orig_term;
 	cur_term.c_iflag &= ~(IGNBRK|BRKINT|PARMRK|ISTRIP|INLCR|IGNCR|ICRNL|IXON|IXOFF);

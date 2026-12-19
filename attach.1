@@ -60,7 +60,8 @@ The key is also recognised in the forms terminals send while an application
 has enabled the kitty keyboard protocol or xterm's modifyOtherKeys, but not
 inside pasted text.
 When a client detaches or the session ends, the client resets the terminal
-modes the application may have enabled.
+modes the application may have enabled, and restores the window title from
+before it attached, in terminals that keep a title stack.
 .Pp
 Several clients can be attached to a session at once; the one which
 attached last controls the window size.

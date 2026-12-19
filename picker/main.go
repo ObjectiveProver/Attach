@@ -35,6 +35,10 @@ import (
 // session opened when only a host is given
 const defaultSession = "main"
 
+// terminal (tab) title while the list is shown; a session's tab is
+// titled host:name until a program in it sets its own
+const pickerTitle = "attach"
+
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "-h" || os.Args[1] == "--help") {
 		fmt.Println("usage: attach-picker [host ...]")

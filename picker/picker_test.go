@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -179,5 +180,22 @@ func TestRows(t *testing.T) {
 	}
 	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "→ vm:new (new session)") {
 		t.Errorf("view:\n%s", v)
+	}
+}
+
+// The picker titles the tab, and a session opened from it starts with
+// its own title, so a detached session's title doesn't stay.
+func TestTitles(t *testing.T) {
+	if v := testModel("").View(); v.WindowTitle != pickerTitle {
+		t.Errorf("picker title %q", v.WindowTitle)
+	}
+	var out strings.Builder
+	c := titled{exec.Command("true"), "vm:work"}
+	c.SetStdout(&out)
+	if err := c.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "\x1b]2;vm:work\x07" {
+		t.Errorf("session title %q", out.String())
 	}
 }
