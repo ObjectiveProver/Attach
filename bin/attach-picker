@@ -6,15 +6,21 @@
 #   attach-picker [host ...]
 #
 # Lists the sessions of every host as host:name. Enter attaches to the
-# highlighted session. To create one, type host:name (a bare name goes to
-# the first host) and press Enter. Detaching brings the list back; Esc
-# leaves for a normal shell.
+# highlighted session. To create one, type host:name and press Enter: a
+# bare name goes to the first host, a bare host name (or host:) opens the
+# session named below. Detaching brings the list back; Esc leaves for a
+# normal shell.
 #
 # Hosts are ssh destinations, "local" is this machine. Without arguments
 # $ATTACH_HOSTS is used, else "local". Needs fzf, and key based ssh logins
 # for remote hosts. Meant as a terminal's startup command, e.g. for Ghostty:
 #
 #   command = /usr/local/bin/attach-picker local my-server
+#
+# Keep the name attach-picker: it runs `attach` for local sessions.
+
+# session opened when only a host is given
+session=main
 
 # terminals may start this without the login shell's PATH
 PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
@@ -31,6 +37,17 @@ if ! command -v fzf >/dev/null 2>&1; then
 	echo "attach-picker: fzf is not installed, see https://github.com/junegunn/fzf" >&2
 	exec "$shell" -l
 fi
+
+# installed as "attach", listing local sessions would start the picker
+# again and again
+case " $hosts " in
+*" local "*)
+	if [ "$(command -v attach)" -ef "$0" ]; then
+		echo "attach-picker: installed as 'attach', it would run itself; rename it to attach-picker" >&2
+		exec "$shell" -l
+	fi
+	;;
+esac
 
 list() {
 	for h in $hosts; do
@@ -54,7 +71,7 @@ open() {
 while :; do
 	# with no match fzf prints only the query, which names a new session
 	pick=$(list | fzf --print-query --prompt='session> ' \
-		--header="Enter: attach · new: host:name (bare name: $default) · Esc: shell")
+		--header="Enter: attach · new: host:name, name (on $default) or host (session $session) · Esc: shell")
 	# 130: Esc or Ctrl+C
 	[ $? -eq 130 ] && break
 	pick=$(printf '%s\n' "$pick" | tail -n 1)
@@ -62,9 +79,16 @@ while :; do
 
 	case $pick in
 	*:*) host=${pick%%:*} name=${pick#*:} ;;
-	*)   host=$default name=$pick ;;
+	*)   host=$default name=$pick
+		# a bare host name opens that host's default session
+		for h in $hosts; do
+			[ "$pick" = "$h" ] && name=
+		done
+		[ -n "$name" ] || host=$pick
+		;;
 	esac
 	[ -n "$host" ] || host=$default
+	[ -n "$name" ] || name=$session
 	case $name in
 	''|*[!A-Za-z0-9._-]*)
 		echo "attach-picker: use letters, digits, '.', '_' and '-' in session names" >&2

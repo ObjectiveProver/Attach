@@ -134,14 +134,15 @@ your sessions, across several machines:
   claude-vm:claude
   my-server:build
 > my-server:work
-  Enter: attach · new: host:name (bare name: my-server) · Esc: shell
+  Enter: attach · new: host:name, name (on my-server) or host (session main) · Esc: shell
 session>
 ```
 
 - **Enter** attaches to the highlighted session.
-- To **create** one, type `host:name` (or just `name` for the first host)
-  and press Enter. Enter picks a highlighted match first, so the new name
-  must not match an existing session.
+- To **create** one, type `host:name` and press Enter. A bare `name` goes
+  to the first host, and a bare host name (or `host:`) opens that host's
+  `main` session, creating it if needed. Enter picks a highlighted match
+  first, so what you type must not match an existing session.
 - **Detaching** brings the list back, so the window stays open.
 - **Esc** gives you a normal shell instead.
 
@@ -157,17 +158,39 @@ Copy the script to your terminal's machine (see [Install](#install)), e.g.
 to `~/.local/bin/attach-picker`, and make it your terminal's startup command,
 listing the machines to show. Names are SSH destinations, as in
 `~/.ssh/config`; `local` lists sessions on the terminal's machine itself
-(Linux only, as that's where `attach` runs). In
-[Ghostty](https://ghostty.org), add to its config file, with the full path:
-
-```
-command = /home/you/.local/bin/attach-picker my-server claude-vm
-```
+(Linux only, as that's where `attach` runs).
 
 New sessions typed without a host go to the first machine in the list. You
 can also set `ATTACH_HOSTS="my-server claude-vm"` instead of passing the
 machines as arguments. Sessions are started with a login shell
-(`$SHELL -l`) on the target machine.
+(`$SHELL -l`) on the target machine. The `main` name used for a bare host
+is set at the top of the script.
+
+### Ghostty
+
+Open Ghostty's config file (Cmd+, on macOS) and add:
+
+```
+command = /Users/you/.local/bin/attach-picker my-server claude-vm
+```
+
+Then reload the config (Cmd+Shift+, on macOS) or restart Ghostty. Every
+new window, tab and split now opens the picker. To get it only in the
+first window when Ghostty starts, and a plain shell in the others, use
+`initial-command` instead of `command`.
+
+Things that matter here:
+
+- **Keep the name `attach-picker`.** Don't install the script as
+  `attach`: the picker runs `attach` itself to list `local` sessions, and
+  it would end up running itself in a loop. (The picker detects this, says
+  so and gives you a shell.)
+- **List the hosts.** Without any, the picker uses `local`, which shows
+  nothing on macOS because `attach` doesn't run there.
+- **Use the full path.** Ghostty doesn't start the command through your
+  login shell, so `~` and your shell's `PATH` aren't available. The picker
+  itself adds `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`
+  to its `PATH` to find `fzf` and `ssh`.
 
 Other terminals have the same kind of setting, e.g. `shell` in kitty or
 `terminal.shell` in Alacritty.

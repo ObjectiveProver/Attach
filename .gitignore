@@ -1,4 +1,5 @@
 /attach
+/attach-*.tar.gz
 *.css
 *.gcda
 *.gcno
