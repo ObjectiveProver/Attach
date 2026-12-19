@@ -131,18 +131,25 @@ details.
 your sessions, across several machines:
 
 ```
+  claude-vm
   claude-vm:claude
+  my-server
   my-server:build
 > my-server:work
-  Enter: attach · new: host:name, name (on my-server) or host (session main) · Esc: shell
+  Enter: attach · new: host:name, host (session main) or :name (on claude-vm) · Esc: shell
 session>
 ```
 
-- **Enter** attaches to the highlighted session.
-- To **create** one, type `host:name` and press Enter. A bare `name` goes
-  to the first host, and a bare host name (or `host:`) opens that host's
-  `main` session, creating it if needed. Enter picks a highlighted match
-  first, so what you type must not match an existing session.
+- **Enter** attaches to the highlighted session. On a host, it opens that
+  host's `main` session, creating it if needed.
+- To **open another**, type `host:name` and press Enter; it's created if
+  needed. A bare `host` (or `host:`) opens that host's `main` session, and
+  `:name` goes to the first host in the list. The host can be any SSH
+  destination, listed or not.
+- Enter picks a highlighted match first, except for a host typed in full:
+  a listed one, or an alias from `~/.ssh/config` (a `Host` entry with its
+  own `HostName`). For any other host that matches a listed session, end it
+  with `:`, e.g. `box.lan:`.
 - **Detaching** brings the list back, so the window stays open.
 - **Esc** gives you a normal shell instead.
 
@@ -151,27 +158,33 @@ Linux and macOS) and reaches the others over SSH. It needs:
 
 - [fzf](https://github.com/junegunn/fzf) on that machine (`brew install fzf`,
   `sudo apt install fzf`).
-- `attach` installed on every listed machine.
+- `attach` installed on the machines you open sessions on.
 - SSH logins with keys (no password prompts) to the remote machines.
 
 Copy the script to your terminal's machine (see [Install](#install)), e.g.
-to `~/.local/bin/attach-picker`, and make it your terminal's startup command,
-listing the machines to show. Names are SSH destinations, as in
-`~/.ssh/config`; `local` lists sessions on the terminal's machine itself
-(Linux only, as that's where `attach` runs).
+to `~/.local/bin/attach-picker`, and make it your terminal's startup command.
+It needs no configuration: what you type goes to `ssh` as is, so
+`my-server` or `my-server:work` connects just like `ssh my-server` would,
+aliases from `~/.ssh/config` included. Without hosts the list shows the
+terminal's own machine as `local` if `attach` runs there (Linux), and is
+empty otherwise (macOS).
 
-New sessions typed without a host go to the first machine in the list. You
-can also set `ATTACH_HOSTS="my-server claude-vm"` instead of passing the
-machines as arguments. Sessions are started with a login shell
-(`$SHELL -l`) on the target machine. The `main` name used for a bare host
-is set at the top of the script.
+To have machines and their sessions listed, pass them as arguments
+(`attach-picker my-server claude-vm`) or set
+`ATTACH_HOSTS="my-server claude-vm"`. Names are SSH destinations, and
+`local` is the terminal's machine (Linux only, as that's where `attach`
+runs). Hosts are asked all at once; one that doesn't answer within 3
+seconds, asks for a password or doesn't have `attach` is left out of the
+list. Sessions are started with a login shell (`$SHELL -l`) on the
+target machine. The `main` name used for a bare host is set at the top
+of the script.
 
 ### Ghostty
 
 Open Ghostty's config file (Cmd+, on macOS) and add:
 
 ```
-command = /Users/you/.local/bin/attach-picker my-server claude-vm
+command = /Users/<you>/.local/bin/attach-picker
 ```
 
 Then reload the config (Cmd+Shift+, on macOS) or restart Ghostty. Every
@@ -183,10 +196,9 @@ Things that matter here:
 
 - **Keep the name `attach-picker`.** Don't install the script as
   `attach`: the picker runs `attach` itself to list `local` sessions, and
-  it would end up running itself in a loop. (The picker detects this, says
-  so and gives you a shell.)
-- **List the hosts.** Without any, the picker uses `local`, which shows
-  nothing on macOS because `attach` doesn't run there.
+  it would end up running itself in a loop. (The picker detects this and
+  leaves `local` out, or, if you listed `local`, says so and gives you a
+  shell.)
 - **Use the full path.** Ghostty doesn't start the command through your
   login shell, so `~` and your shell's `PATH` aren't available. The picker
   itself adds `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`

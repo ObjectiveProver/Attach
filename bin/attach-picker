@@ -5,17 +5,20 @@
 #
 #   attach-picker [host ...]
 #
-# Lists the sessions of every host as host:name. Enter attaches to the
-# highlighted session. To create one, type host:name and press Enter: a
-# bare name goes to the first host, a bare host name (or host:) opens the
-# session named below. Detaching brings the list back; Esc leaves for a
-# normal shell.
+# Lists the given hosts that run attach, and their sessions as host:name.
+# Enter opens the highlighted entry: a host opens its session named below.
+# To open another, type host:name and press Enter: it goes to ssh as is,
+# so any ssh destination works, listed or not. A bare host (or host:)
+# opens the session named below, :name goes to the first listed host.
+# Detaching brings the list back; Esc leaves for a normal shell.
 #
 # Hosts are ssh destinations, "local" is this machine. Without arguments
-# $ATTACH_HOSTS is used, else "local". Needs fzf, and key based ssh logins
-# for remote hosts. Meant as a terminal's startup command, e.g. for Ghostty:
+# $ATTACH_HOSTS is used, else this machine if attach runs here, else none:
+# then the list is empty and you type where to go. Needs fzf, and key
+# based ssh logins for remote hosts. Meant as a terminal's startup
+# command, e.g. for Ghostty:
 #
-#   command = /usr/local/bin/attach-picker local my-server
+#   command = /usr/local/bin/attach-picker
 #
 # Keep the name attach-picker: it runs `attach` for local sessions.
 
@@ -26,36 +29,64 @@ session=main
 PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 shell=${SHELL:-/bin/sh}
 
-# host lists are split on spaces, never expanded as file name patterns
-set -f
-# shellcheck disable=SC2086
-[ $# -gt 0 ] || set -- ${ATTACH_HOSTS:-local}
-hosts=$*
-default=$1
-
 if ! command -v fzf >/dev/null 2>&1; then
 	echo "attach-picker: fzf is not installed, see https://github.com/junegunn/fzf" >&2
 	exec "$shell" -l
 fi
 
+# whether attach here is this script, installed under the wrong name
+is_self() {
+	[ "$(command -v attach)" -ef "$0" ]
+}
+
+# host lists are split on spaces, never expanded as file name patterns
+set -f
+if [ $# -eq 0 ] && [ -n "$ATTACH_HOSTS" ]; then
+	# shellcheck disable=SC2086
+	set -- $ATTACH_HOSTS
+elif [ $# -eq 0 ]; then
+	# without hosts only this machine is listed, if attach runs here
+	command -v attach >/dev/null 2>&1 && ! is_self && set -- local
+fi
+hosts=$*
+
 # installed as "attach", listing local sessions would start the picker
 # again and again
 case " $hosts " in
 *" local "*)
-	if [ "$(command -v attach)" -ef "$0" ]; then
+	if is_self; then
 		echo "attach-picker: installed as 'attach', it would run itself; rename it to attach-picker" >&2
 		exec "$shell" -l
 	fi
 	;;
 esac
 
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/attach-picker.XXXXXX") || exec "$shell" -l
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# prints a host that runs attach, then its sessions as host:name; the
+# header line attach starts its list with shows that it ran
+list_host() {
+	if [ "$1" = local ]; then
+		attach 2>/dev/null
+	else
+		ssh -n -o ConnectTimeout=3 -o BatchMode=yes -- "$1" attach 2>/dev/null
+	fi | awk -F '\t' -v h="$1" 'NR == 1 && /^Active sessions/ { print h } NR > 1 { print h ":" $NF }'
+}
+
+# asks all hosts at once, then prints their answers in the order given
 list() {
+	i=0
 	for h in $hosts; do
-		if [ "$h" = local ]; then
-			attach 2>/dev/null
-		else
-			ssh -o ConnectTimeout=3 -o BatchMode=yes "$h" attach 2>/dev/null
-		fi | awk -F '\t' -v h="$h" 'NR > 1 { print h ":" $NF }'
+		i=$((i + 1))
+		list_host "$h" >"$tmp/$i" &
+	done
+	wait
+	j=0
+	while [ "$j" -lt "$i" ]; do
+		j=$((j + 1))
+		cat "$tmp/$j"
 	done
 }
 
@@ -63,35 +94,74 @@ open() {
 	if [ "$1" = local ]; then
 		attach -- "$2" "$shell" -l
 	else
-		# the name is checked below, so single quotes suffice
-		ssh -t "$1" "attach -- '$2' \"\$SHELL\" -l"
+		# host and name are checked below, so single quotes suffice
+		ssh -t -- "$1" "attach -- '$2' \"\$SHELL\" -l"
 	fi
 }
 
+# whether $1, typed without ":", names a host: a listed one, or an alias
+# from the ssh config, whose HostName differs from the one any other name
+# gets (ssh -G only reads the config, it doesn't connect)
+is_host() {
+	for h in $hosts; do
+		[ "$1" = "$h" ] && return 0
+	done
+	case $1 in ''|-*|*[!A-Za-z0-9._@-]*) return 1 ;; esac
+	none=attach-picker-none
+	got=$(ssh -G -- "$1" 2>/dev/null | awk '$1 == "hostname" { print tolower($2) }')
+	other=$(ssh -G -- "$none" 2>/dev/null | awk -v n="$none" -v q="$1" \
+		'$1 == "hostname" { sub(n, q, $2); print tolower($2) }')
+	[ -n "$got" ] && [ "$got" != "$other" ] && [ "$got" != "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" ]
+}
+
 while :; do
-	# with no match fzf prints only the query, which names a new session
-	pick=$(list | fzf --print-query --prompt='session> ' \
-		--header="Enter: attach · new: host:name, name (on $default) or host (session $session) · Esc: shell")
+	list >"$tmp/list"
+	# :name goes to the first host that answered
+	default=$(awk '!/:/ { print; exit }' "$tmp/list")
+	if [ -n "$default" ]; then
+		new="host:name, host (session $session) or :name (on $default)"
+	else
+		new="host:name or host (session $session)"
+	fi
+	# fzf prints the query, then the highlighted match if there is one
+	out=$(fzf --print-query --prompt='session> ' \
+		--header="Enter: attach · new: $new · Esc: shell" <"$tmp/list")
 	# 130: Esc or Ctrl+C
 	[ $? -eq 130 ] && break
-	pick=$(printf '%s\n' "$pick" | tail -n 1)
+	query=$(printf '%s\n' "$out" | sed -n 1p)
+	pick=$(printf '%s\n' "$out" | sed -n 2p)
+	# a host typed in full, or anything ending in ":", wins over a fuzzy
+	# match: "claude:" opens claude:main, not a "main:claude" session
+	case $query in
+	*:)  pick=$query ;;
+	*:*) ;;
+	*)   [ -n "$pick" ] && is_host "$query" && pick=$query ;;
+	esac
+	# with no match the query names the session
+	[ -n "$pick" ] || pick=$query
 	[ -n "$pick" ] || break
 
 	case $pick in
 	*:*) host=${pick%%:*} name=${pick#*:} ;;
-	*)   host=$default name=$pick
-		# a bare host name opens that host's default session
-		for h in $hosts; do
-			[ "$pick" = "$h" ] && name=
-		done
-		[ -n "$name" ] || host=$pick
-		;;
+	*)   host=$pick name= ;;
 	esac
-	[ -n "$host" ] || host=$default
 	[ -n "$name" ] || name=$session
 	case $name in
-	''|*[!A-Za-z0-9._-]*)
+	*[!A-Za-z0-9._-]*)
 		echo "attach-picker: use letters, digits, '.', '_' and '-' in session names" >&2
+		sleep 2
+		continue
+		;;
+	esac
+	if [ -z "$host" ] && [ -z "$default" ]; then
+		echo "attach-picker: no host runs attach, type host:$name" >&2
+		sleep 2
+		continue
+	fi
+	[ -n "$host" ] || host=$default
+	case $host in
+	-*|*[!A-Za-z0-9._@-]*)
+		echo "attach-picker: '$host' is not a host name" >&2
 		sleep 2
 		continue
 		;;
@@ -99,4 +169,5 @@ while :; do
 	open "$host" "$name"
 done
 
+rm -rf "$tmp"
 exec "$shell" -l
