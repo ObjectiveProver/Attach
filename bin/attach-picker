@@ -99,9 +99,24 @@ open() {
 	fi
 }
 
-# whether $1, typed without ":", names a host: a listed one, or an alias
+# whether name $1 resolves to an address, through the system resolver
+# (/etc/hosts, DNS, mDNS, Tailscale's MagicDNS...)
+resolves() {
+	case $1 in *[!0-9.]*) ;; *) return 0 ;; esac
+	if command -v getent >/dev/null 2>&1; then
+		getent hosts -- "$1" >/dev/null 2>&1
+	elif command -v dscacheutil >/dev/null 2>&1; then
+		# macOS, where it exits 0 either way and prints nothing for unknown names
+		[ -n "$(dscacheutil -q host -a name "$1" 2>/dev/null)" ]
+	else
+		return 1
+	fi
+}
+
+# whether $1, typed without ":", names a host: a listed one, an alias
 # from the ssh config, whose HostName differs from the one any other name
-# gets (ssh -G only reads the config, it doesn't connect)
+# gets (ssh -G only reads the config, it doesn't connect), or a name that
+# resolves
 is_host() {
 	for h in $hosts; do
 		[ "$1" = "$h" ] && return 0
@@ -109,9 +124,11 @@ is_host() {
 	case $1 in ''|-*|*[!A-Za-z0-9._@-]*) return 1 ;; esac
 	none=attach-picker-none
 	got=$(ssh -G -- "$1" 2>/dev/null | awk '$1 == "hostname" { print tolower($2) }')
+	[ -n "$got" ] || return 1
 	other=$(ssh -G -- "$none" 2>/dev/null | awk -v n="$none" -v q="$1" \
 		'$1 == "hostname" { sub(n, q, $2); print tolower($2) }')
-	[ -n "$got" ] && [ "$got" != "$other" ] && [ "$got" != "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" ]
+	[ "$got" != "$other" ] && [ "$got" != "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" ] && return 0
+	resolves "$got"
 }
 
 while :; do

@@ -147,9 +147,10 @@ session>
   `:name` goes to the first host in the list. The host can be any SSH
   destination, listed or not.
 - Enter picks a highlighted match first, except for a host typed in full:
-  a listed one, or an alias from `~/.ssh/config` (a `Host` entry with its
-  own `HostName`). For any other host that matches a listed session, end it
-  with `:`, e.g. `box.lan:`.
+  a listed one, an alias from `~/.ssh/config` (a `Host` entry with its
+  own `HostName`), or a name that resolves (`/etc/hosts`, DNS, Tailscale's
+  MagicDNS...). For any other host that matches a listed session, such as
+  one only reachable through a jump host, end it with `:`, e.g. `box.lan:`.
 - **Detaching** brings the list back, so the window stays open.
 - **Esc** gives you a normal shell instead.
 
