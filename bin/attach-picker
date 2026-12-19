@@ -140,8 +140,9 @@ while :; do
 	else
 		new="host:name or host (session $session)"
 	fi
-	# fzf prints the query, then the highlighted match if there is one
-	out=$(fzf --print-query --prompt='session> ' \
+	# fzf prints the query, then the highlighted match if there is one;
+	# --color=16 keeps it to the terminal theme's 16 colors
+	out=$(fzf --print-query --color=16 --prompt='session> ' \
 		--header="Enter: attach · new: $new · Esc: shell" <"$tmp/list")
 	# 130: Esc or Ctrl+C
 	[ $? -eq 130 ] && break

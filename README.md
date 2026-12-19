@@ -80,10 +80,11 @@ Check it with `attach -v`. For other CPU architectures (e.g. arm64) build
 it on such a machine, see [Build](#build).
 
 For convenience, `sudo make install` copies both files to `/usr/local/bin`
-and adds the manual page (`man attach`); `make install PREFIX=$HOME/.local`
-installs for your user only, without `sudo`. It only copies, it never
-compiles anything. `make install-completion` adds zsh completion and
-`make uninstall` removes everything again.
+and adds the manual page (`man attach`), plus zsh completion when zsh is
+your login shell; `make install PREFIX=$HOME/.local` installs for your user
+only, without `sudo`. It only copies, it never compiles anything, and asks
+before replacing files that are already installed. `make uninstall`
+removes everything again.
 
 ## Use
 
@@ -108,8 +109,8 @@ Active sessions (on host my-server)
 ```
 
 `*` means someone is attached right now. `+` means the program has ended
-while nobody was attached; attaching shows its exit status. The number is
-the session's process id.
+while nobody was attached; attaching shows its last output and returns its
+exit status. The number is the session's process id.
 
 Sessions are kept in `~/.attach` (set `ATTACH_SOCKET_DIR` to move them).
 Inside a session, `$ATTACH_SESSION` holds its name. `man attach` has the
@@ -166,7 +167,10 @@ Copy the script to your terminal's machine (see [Install](#install)), e.g.
 to `~/.local/bin/attach-picker`, and make it your terminal's startup command.
 It needs no configuration: what you type goes to `ssh` as is, so
 `my-server` or `my-server:work` connects just like `ssh my-server` would,
-aliases from `~/.ssh/config` included. Without hosts the list shows the
+aliases from `~/.ssh/config` included. The list uses your terminal
+theme's colors (fzf's 16 color scheme), so it follows theme changes;
+colors set in `FZF_DEFAULT_OPTS` don't apply to it.
+Without hosts the list shows the
 terminal's own machine as `local` if `attach` runs there (Linux), and is
 empty otherwise (macOS).
 
@@ -233,7 +237,9 @@ For development:
   `./attach debug 2> client-log` to see the traffic between client and
   server (the first log also holds the creating client's lines).
 - `make test` runs the test suite against `bin/attach`. It needs a
-  terminal, and uses its own temporary session folder.
+  terminal whose input stays open, and uses its own temporary session
+  folder. Run under `script` with its input from `/dev/null`, the attached
+  awk test fails with a `^@`: see the note at the top of `testsuite.sh`.
 
 ## License
 

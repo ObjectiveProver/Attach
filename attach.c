@@ -529,7 +529,6 @@ static bool attach_session(const char *name) {
 	} else if (status == -EIO) {
 		info("exited due to I/O errors");
 	} else {
-		info("session terminated with exit status %d", status);
 		exit(status);
 	}
 

@@ -24,12 +24,15 @@ static bool client_recv_packet(Packet *pkt) {
 /* Undo what the application may have changed in the terminal, so the shell
  * the client returns to is not left with e.g. the kitty keyboard protocol or
  * mouse reporting enabled. Kitty keyboard flags are kept per screen, so they
- * are reset on both sides of leaving the alternate screen. */
-#define TERMINAL_RESET \
-	"\033[r"                         /* scroll region */ \
+ * are reset on both sides of leaving the alternate screen. Leaving it when
+ * it is not in use would move the cursor, as resetting the scroll region
+ * does, which is why the cursor is saved around that. */
+#define TERMINAL_RESET_ALT_SCREEN \
 	"\033[<99u\033[=0;1u"            /* kitty keyboard protocol */ \
-	"\033[?1049l"                    /* alternate screen */ \
-	"\033[<99u\033[=0;1u" \
+	"\033[?1049l"                    /* alternate screen */
+#define TERMINAL_RESET \
+	"\0337\033[r\0338"               /* scroll region */ \
+	"\033[<99u\033[=0;1u"            /* kitty keyboard protocol */ \
 	"\033[>4;0m"                     /* xterm modifyOtherKeys */ \
 	"\033[?1l\033>"                  /* cursor and keypad keys */ \
 	"\033[?9l\033[?1000l\033[?1002l\033[?1003l" /* mouse reporting */ \
@@ -40,15 +43,107 @@ static bool client_recv_packet(Packet *pkt) {
 	"\033[?2031l\033[?2048l"         /* colour scheme and resize reports */ \
 	"\033[?7h\033[?25h\033[0 q\033[0m" /* wrapping, cursor, attributes */
 
+/* how long to wait for the terminal to answer when the client exits */
+#define TERMINAL_DRAIN_TIMEOUT_MS 1000
+
 static bool terminal_setup;
+
+/* the modes the application has set, to know whether it is on the
+ * alternate screen */
+static VtScanner client_vt;
+static TermModes client_modes;
+
+static size_t client_parse_csi(const char *buf, size_t len, unsigned int params[3][2],
+                               int *nparams, char *prefix, char *final);
+
+/* Asks the terminal for the cursor position and its device attributes, and
+ * reads its input until the answer to the latter. Terminals answer in order,
+ * so this also consumes replies to queries the application made, and mouse
+ * or focus reports sent before TERMINAL_RESET took effect, which would
+ * otherwise reach the shell as typed input. A device attributes answer
+ * before any cursor position belongs to the application. Returns the cursor
+ * column, 0 if it is not known. */
+static unsigned int client_drain_terminal(void) {
+	char buf[512];
+	size_t len = 0;
+	unsigned int col = 0;
+	struct timespec end, now;
+
+	printf("\033[6n\033[c");
+	fflush(stdout);
+	clock_gettime(CLOCK_MONOTONIC, &end);
+	end.tv_sec += TERMINAL_DRAIN_TIMEOUT_MS / 1000;
+	end.tv_nsec += (TERMINAL_DRAIN_TIMEOUT_MS % 1000) * 1000000L;
+	if (end.tv_nsec >= 1000000000L) {
+		end.tv_sec++;
+		end.tv_nsec -= 1000000000L;
+	}
+
+	for (;;) {
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		long ms = (end.tv_sec - now.tv_sec) * 1000 + (end.tv_nsec - now.tv_nsec) / 1000000;
+		if (ms <= 0)
+			return col;
+		struct timeval tv = { .tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000 };
+		fd_set fds;
+		FD_ZERO(&fds);
+		FD_SET(STDIN_FILENO, &fds);
+		int r = select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv);
+		if (r == -1 && errno == EINTR)
+			continue;
+		if (r <= 0)
+			return col;
+		ssize_t n = read(STDIN_FILENO, buf + len, sizeof(buf) - len);
+		if (n == -1 && (errno == EINTR || errno == EAGAIN))
+			continue;
+		if (n <= 0)
+			return col;
+		len += n;
+
+		/* everything but the start of an answer split across reads
+		 * is discarded */
+		size_t i = 0;
+		while (i < len) {
+			if (buf[i] != '\033' || (i + 1 < len && buf[i+1] != '[')) {
+				i++;
+				continue;
+			}
+			if (i + 1 == len)
+				break;
+			unsigned int p[3][2];
+			int np;
+			char prefix, final;
+			size_t seqlen = client_parse_csi(buf + i, len - i, p, &np, &prefix, &final);
+			if (!seqlen) {
+				if (len - i < 32)
+					break; /* incomplete, wait for the rest */
+				i++;       /* malformed */
+				continue;
+			}
+			if (!prefix && final == 'R' && np == 2)
+				col = p[1][0];
+			else if (prefix == '?' && final == 'c' && col)
+				return col;
+			i += seqlen;
+		}
+		memmove(buf, buf + i, len - i);
+		len -= i;
+	}
+}
 
 static void client_restore_terminal(void) {
 	if (!has_term || !terminal_setup)
 		return;
 	terminal_setup = false;
+	printf("%s%s", client_modes.alt_screen ? TERMINAL_RESET_ALT_SCREEN : "", TERMINAL_RESET);
+	unsigned int col = isatty(STDOUT_FILENO) ? client_drain_terminal() : 0;
 	tcsetattr(STDIN_FILENO, TCSAFLUSH, &orig_term);
-	/* continue below whatever the application left on screen */
-	printf("%s\033[999;1H\r\n", TERMINAL_RESET);
+	/* the shell continues on a line of its own, without what an
+	 * application may have left below the cursor */
+	if (col != 1)
+		printf("\r\n");
+	if (col)
+		printf("\033[J");
 	fflush(stdout);
 }
 
@@ -176,6 +271,8 @@ static int client_mainloop(void) {
 	sigprocmask(SIG_BLOCK, &blockset, NULL);
 
 	client.need_resize = true;
+	memset(&client_vt, 0, sizeof client_vt);
+	modes_init(&client_modes);
 	/* the flags field is no longer used, it is sent empty so that servers
 	 * started by older versions read no stale flags */
 	Packet pkt = {
@@ -217,6 +314,8 @@ static int client_mainloop(void) {
 				case MSG_CONTENT:
 				case MSG_REPLAY:
 					write_all(STDOUT_FILENO, pkt.u.msg, pkt.len);
+					vt_feed(&client_vt, pkt.u.msg, pkt.len, &(VtSink){
+						.text = modes_text, .seq = modes_seq, .data = &client_modes });
 					break;
 				case MSG_RESIZE:
 					client.need_resize = true;

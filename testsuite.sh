@@ -1,4 +1,11 @@
 #!/bin/sh
+#
+# Needs a terminal whose input stays open. Without a real one, run it as
+#   (sleep 600) | script -qec 'make test' /dev/null
+# not with script's input from /dev/null: its end sends a Ctrl-D, which the
+# terminal keeps as a NUL byte while no program reads it. The next attach
+# client reads that NUL in raw mode and passes it on to the session, whose
+# pty echoes it as ^@, and the attached awk test fails.
 
 ATTACH="./bin/attach"
 
@@ -20,23 +27,31 @@ expected_attach_prolog() {
 
 # terminal state reset by the client when it exits, see TERMINAL_RESET in client.c
 expected_attach_reset() {
-	printf '\033[r\033[<99u\033[=0;1u\033[?1049l\033[<99u\033[=0;1u\033[>4;0m\033[?1l\033>'
+	printf '\0337\033[r\0338\033[<99u\033[=0;1u\033[>4;0m\033[?1l\033>'
 	printf '\033[?9l\033[?1000l\033[?1002l\033[?1003l\033[?1005l\033[?1006l\033[?1015l\033[?1016l'
 	printf '\033[?1004l\033[?2004l\033[?2026l\033[?2031l\033[?2048l\033[?7h\033[?25h\033[0 q\033[0m'
-	printf '\033[999;1H\n'
-}
-
-# $1 => session-name, $2 => exit status
-expected_attach_epilog() {
-	expected_attach_reset
-	echo "attach: $1: session terminated with exit status $2"
+	printf '\n'
 }
 
 # $1 => session-name, $2 => shell command to run
 expected_attach_attached_output() {
 	expected_attach_prolog
 	sh -c "$2"
-	expected_attach_epilog "$1" $?
+	expected_attach_reset
+}
+
+# $1 => expected exit status, the rest => arguments to attach
+# Leaves attach's output in $output with the carriage returns removed.
+run_attach() {
+	local expected=$1
+	shift
+	$ATTACH "$@" > "$output.raw" 2>&1
+	local status=$?
+	sed 's/.$//' "$output.raw" > "$output"
+	rm "$output.raw"
+	[ $status -eq $expected ] && return 0
+	echo "exit status $status, expected $expected"
+	return 1
 }
 
 # output produced while detached is replayed on attach
@@ -70,8 +85,10 @@ run_test_attached() {
 	TESTS_RUN=$((TESTS_RUN + 1))
 	echo -n "Running test attached: $name "
 	expected_attach_attached_output "$name" "$cmd" > "$output_expected" 2>&1
+	sh -c "$cmd" >/dev/null 2>&1
+	local status=$?
 
-	if $ATTACH "$name" sh -c "$cmd" 2>&1 | sed 's/.$//' > "$output" && sleep 1 &&
+	if run_attach $status "$name" sh -c "$cmd" && sleep 1 &&
 	   diff -u "$output_expected" "$output" && check_environment; then
 		rm "$output" "$output_expected"
 		TESTS_OK=$((TESTS_OK + 1))
@@ -95,10 +112,12 @@ run_test_detached() {
 	TESTS_RUN=$((TESTS_RUN + 1))
 	echo -n "Running test detached: $name "
 	expected_attach_detached_output "$name" "$cmd" > "$output_expected" 2>&1
+	sh -c "$cmd" >/dev/null 2>&1
+	local status=$?
 
 	# the command starts after the client has detached
 	if detach | $ATTACH "$name" sh -c 'sleep 2; exec sh -c "$1"' sh "$cmd" >/dev/null 2>&1 && sleep 2 &&
-	   $ATTACH "$name" 2>&1 | sed 's/.$//' > "$output" &&
+	   run_attach $status "$name" &&
 	   diff -u "$output_expected" "$output" && check_environment; then
 		rm "$output" "$output_expected"
 		TESTS_OK=$((TESTS_OK + 1))
@@ -122,10 +141,12 @@ run_test_attached_detached() {
 	TESTS_RUN=$((TESTS_RUN + 1))
 	echo -n "Running test: $name "
 	sh -c "$cmd" >/dev/null 2>&1
-	expected_attach_epilog "$name" $? | tail -1 > "$output_expected" 2>&1
+	local status=$?
+	expected_attach_reset > "$output_expected"
 
 	if detach | $ATTACH "$name" sh -c "$cmd" >/dev/null 2>&1 && sleep 3 &&
-	   $ATTACH "$name" 2>&1 | tail -1 | sed 's/.$//' > "$output" &&
+	   run_attach $status "$name" && tail -1 "$output" > "$output.last" &&
+	   mv "$output.last" "$output" &&
 	   diff -u "$output_expected" "$output" && check_environment; then
 		rm "$output" "$output_expected"
 		TESTS_OK=$((TESTS_OK + 1))
