@@ -164,7 +164,8 @@ the line under it always says what Enter will open.
 - To **open another**, type `host:name` and press Enter; it's created if
   needed. A bare `host` (or `host:`) opens that host's `main` session, and
   `:name` goes to the first host in the list. The host can be any SSH
-  destination, listed or not.
+  destination, listed or not; once you open a session there it is listed
+  from then on (see below).
 - Enter picks a highlighted match first, except for a host typed in full:
   a listed one, an alias from `~/.ssh/config` (a `Host` entry with its
   own `HostName`), or a name that resolves (`/etc/hosts`, DNS, Tailscale's
@@ -198,9 +199,19 @@ Without hosts the list shows the
 terminal's own machine as `local` if `attach` runs there (Linux), and is
 empty otherwise (macOS).
 
-To have machines and their sessions listed, pass them as arguments
-(`attach-picker my-server claude-vm`) or set
-`ATTACH_HOSTS="my-server claude-vm"`. Names are SSH destinations, and
+Every host you open a session on is remembered, in
+`~/.local/state/attach-picker/hosts` (or under `$XDG_STATE_HOME`), and
+listed with its sessions in every picker from then on: in other tabs
+right away, and in the same one when you detach or the session ends. A
+host that can't be listed when you come back from its first session (a
+typo, say) isn't kept. To forget a host, delete its line from that file.
+
+To list machines before you've used them, or in a set order, pass them
+as arguments (`attach-picker my-server claude-vm`) or set
+`ATTACH_HOSTS="my-server claude-vm"`; remembered hosts come after them.
+Ghostty doesn't start the picker through your shell, so `ATTACH_HOSTS`
+set in `~/.zshrc` doesn't reach it: put the hosts on the `command` line.
+Names are SSH destinations, and
 `local` is the terminal's machine (Linux only, as that's where `attach`
 runs). A host that doesn't connect within 3 seconds, asks for a password
 or doesn't have `attach` is shown as failed, and `:name` goes to the

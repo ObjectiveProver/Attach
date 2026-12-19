@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -197,5 +199,80 @@ func TestTitles(t *testing.T) {
 	}
 	if out.String() != "\x1b]2;vm:work\x07" {
 		t.Errorf("session title %q", out.String())
+	}
+}
+
+func TestMemory(t *testing.T) {
+	r := memory{filepath.Join(t.TempDir(), "state", "hosts")}
+	if r.load() != nil {
+		t.Fatal("hosts before any were added")
+	}
+	for _, h := range []string{"vm", "box", "vm", "user@new.lan"} {
+		if err := r.add(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.forget("box"); err != nil {
+		t.Fatal(err)
+	}
+	// hand edits that aren't host names never reach ssh
+	f, _ := os.OpenFile(r.path, os.O_WRONLY|os.O_APPEND, 0)
+	f.WriteString("\n# note\n-oProxyCommand=x\n  spaced  \n")
+	f.Close()
+	if got := strings.Join(r.load(), " "); got != "vm user@new.lan spaced" {
+		t.Errorf("hosts %q", got)
+	}
+}
+
+// A host a session is opened on is listed and remembered from then on,
+// however the session ended, unless the host can't be listed.
+func TestOpenRemembers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	back := func(m model, h string, err error) model {
+		tm, _ := m.Update(openedMsg{target{h, "x"}, err})
+		return tm.(model)
+	}
+	listed := func(m model, h string, err error) model {
+		tm, _ := m.Update(listedMsg{m.gen, h, nil, err})
+		return tm.(model)
+	}
+	remembered := func(m model) string { return strings.Join(m.memory.load(), " ") }
+
+	m := testModel("new:x")
+	m.memory = memory{path}
+	m.open()
+	if len(m.hosts) != 4 || m.hosts[3].name != "new" || remembered(m) != "new" {
+		t.Fatalf("hosts %v, remembered %q", m.hosts, remembered(m))
+	}
+	// a session ending with 255, as ssh's own errors do, or Bubble Tea
+	// failing to take the terminal back, doesn't tell the host is wrong
+	m = back(m, "new", exec.Command("sh", "-c", "exit 255").Run())
+	m = back(m, "new", errors.New("could not restore terminal"))
+	m = listed(m, "new", nil)
+	if len(m.hosts) != 4 || m.hosts[3].state != hostReady || remembered(m) != "new" {
+		t.Fatalf("after exit: hosts %v, remembered %q", m.hosts, remembered(m))
+	}
+	// once listed, a host that's down stays
+	m = listed(m, "new", errors.New("ssh failed"))
+	if len(m.hosts) != 4 || m.hosts[3].state != hostFailed || remembered(m) != "new" {
+		t.Errorf("down: hosts %v, remembered %q", m.hosts, remembered(m))
+	}
+
+	// a listed host isn't remembered again
+	m = testModel("vm:x")
+	m.memory = memory{path}
+	m.open()
+	if len(m.hosts) != 3 || remembered(m) != "new" {
+		t.Errorf("hosts %v, remembered %q", m.hosts, remembered(m))
+	}
+
+	// a host that can't be listed after its first session isn't kept
+	m = testModel("typo:x")
+	m.memory = memory{path}
+	m.open()
+	m = back(m, "typo", nil)
+	m = listed(m, "typo", errors.New("ssh failed"))
+	if len(m.hosts) != 3 || remembered(m) != "new" {
+		t.Errorf("unreachable: hosts %v, remembered %q", m.hosts, remembered(m))
 	}
 }

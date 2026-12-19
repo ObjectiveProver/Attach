@@ -12,7 +12,9 @@
 //
 // Hosts are ssh destinations, "local" is this machine. Without arguments
 // $ATTACH_HOSTS is used, else this machine if attach runs here, else none:
-// then the list is empty and you type where to go. Needs key based ssh
+// then the list is empty and you type where to go. A host you open a
+// session on is remembered (see hostsFile) and listed after the given
+// ones from then on, in every picker. Needs key based ssh
 // logins for remote hosts. Meant as a terminal's startup command, e.g.
 // for Ghostty:
 //
@@ -70,9 +72,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "attach-picker: installed as 'attach', it would run itself; rename it to attach-picker")
 		loginShell(shell)
 	}
+	// then the hosts sessions were opened on before, from any tab
+	mem := memory{hostsFile()}
+	for _, h := range mem.load() {
+		if !slices.Contains(hosts, h) && !(h == "local" && isSelf()) {
+			hosts = append(hosts, h)
+		}
+	}
 
 	// Esc, or any failure, leaves for a shell
-	if _, err := tea.NewProgram(newModel(hosts, shell, defaultSession)).Run(); err != nil {
+	m := newModel(hosts, shell, defaultSession)
+	m.memory = mem
+	if _, err := tea.NewProgram(m).Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "attach-picker:", err)
 	}
 	loginShell(shell)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,9 @@ type hostEntry struct {
 	state    hostState
 	err      string
 	sessions []session
+	// added by opening a session on it: kept only if it lists, so a
+	// host that doesn't exist (a typo) isn't remembered
+	unconfirmed bool
 }
 
 type rowKind int
@@ -67,9 +71,10 @@ type row struct {
 // messages
 type (
 	listedMsg struct {
-		gen, host int
-		sessions  []session
-		err       error
+		gen      int
+		host     string
+		sessions []session
+		err      error
 	}
 	checkDueMsg  struct{ query string }
 	hostCheckMsg struct {
@@ -89,6 +94,7 @@ type model struct {
 	session string
 	shell   string
 	check   hostCheck
+	memory  memory // where hosts opened are remembered
 
 	input   textinput.Model
 	spinner spinner.Model
@@ -157,7 +163,7 @@ func (m model) fetch() tea.Cmd {
 		gen, name := m.gen, h.name
 		cmds[i] = func() tea.Msg {
 			s, err := listHost(name)
-			return listedMsg{gen, i, s, err}
+			return listedMsg{gen, name, s, err}
 		}
 	}
 	return tea.Batch(cmds...)
@@ -353,6 +359,10 @@ func (m model) checkSoon() tea.Cmd {
 func (m *model) checkNow(q string, open bool) tea.Cmd {
 	m.checking[q] = true
 	c := m.check
+	c.hosts = nil
+	for _, h := range m.hosts {
+		c.hosts = append(c.hosts, h.name)
+	}
 	return func() tea.Msg { return hostCheckMsg{q, c.isHost(q), open} }
 }
 
@@ -368,8 +378,29 @@ func (m *model) open() tea.Cmd {
 		m.status = err.Error()
 		return nil
 	}
+	m.addHost(t.Host)
 	cmd := titled{openCommand(t, m.shell), t.String()}
 	return tea.Exec(cmd, func(err error) tea.Msg { return openedMsg{t, err} })
+}
+
+// addHost lists host, and remembers it for every picker, before a session
+// is opened on it: pickers in new tabs list it while the session runs,
+// and this one when it returns. The listing then decides if it stays.
+// (How the session ended doesn't tell: ssh's 255 is also what a command
+// there may end with, and Bubble Tea's own errors come the same way.)
+func (m *model) addHost(host string) {
+	if m.hostIndex(host) >= 0 {
+		return
+	}
+	// listed by the next round, when the session returns
+	m.hosts = append(m.hosts, hostEntry{name: host, state: hostLoading, unconfirmed: true})
+	if err := m.memory.add(host); err != nil {
+		m.status = "can't remember " + host + ": " + err.Error()
+	}
+}
+
+func (m model) hostIndex(host string) int {
+	return slices.IndexFunc(m.hosts, func(h hostEntry) bool { return h.name == host })
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -381,14 +412,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case listedMsg:
-		if msg.gen != m.gen {
+		i := m.hostIndex(msg.host)
+		if msg.gen != m.gen || i < 0 {
 			return m, nil
 		}
-		h := &m.hosts[msg.host]
-		if msg.err != nil {
+		h := &m.hosts[i]
+		switch {
+		case msg.err != nil && h.unconfirmed:
+			// opened once, never reached: not kept
+			m.hosts = slices.Delete(m.hosts, i, i+1)
+			m.memory.forget(msg.host)
+		case msg.err != nil:
 			h.state, h.err, h.sessions = hostFailed, msg.err.Error(), nil
-		} else {
+		default:
 			h.state, h.err, h.sessions = hostReady, "", msg.sessions
+			h.unconfirmed = false
 		}
 		m.rebuild(false)
 		return m, m.checkSoon()
@@ -512,7 +550,7 @@ func (m model) View() tea.View {
 	h := m.listHeight()
 	shown := 0
 	if len(m.hosts) == 0 {
-		b.WriteString(stDim.Render(" no hosts listed: type host:name, or set ATTACH_HOSTS"))
+		b.WriteString(stDim.Render(" no hosts yet: type host:name, its host is then listed"))
 		b.WriteString("\n")
 		shown++
 	} else if len(m.rows) == 0 && m.query() != "" {
