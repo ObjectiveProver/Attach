@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2013-2018 Marc André Tanner <mat at brain-dump.org>
+ * Copyright (c) 2026 Jaime Hernandez
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -37,30 +38,38 @@
 #include <sys/wait.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-#if defined(__linux__) || defined(__CYGWIN__)
-# include <pty.h>
-#elif defined(__FreeBSD__) || defined(__DragonFly__)
-# include <libutil.h>
-#elif defined(__OpenBSD__) || defined(__NetBSD__) || defined(__APPLE__)
-# include <util.h>
-#endif
+#include <pty.h>
 
-#if defined CTRL && defined _AIX
-  #undef CTRL
-#endif
 #ifndef CTRL
   #define CTRL(k)   ((k) & 0x1F)
 #endif
 
-#include "config.h"
-
-#if defined(_AIX)
-# include "forkpty-aix.c"
-#elif defined(__sun)
-# include "forkpty-sunos.c"
-#endif
+/* command to run if none is given and neither $ATTACH_CMD nor $SHELL is set */
+#define ATTACH_DEFAULT_SHELL "/bin/sh"
+/* key to detach from a session */
+static const char KEY_DETACH = CTRL('\\');
+/* redraw key to send a SIGWINCH signal to underlying process
+ * (set to 0 to disable the redraw key) */
+static const char KEY_REDRAW = 0;
+/* bytes of recent output kept by the server and replayed to a client when it
+ * attaches, to restore its screen and scrollback (0 disables the replay) */
+#define REPLAY_BUFFER_SIZE (1024 * 1024)
+/* Where to place the "attach" directory storing all session socket files.
+ * The first directory to succeed is used. */
+static struct Dir {
+	char *path;    /* fixed (absolute) path to a directory */
+	char *env;     /* environment variable to use if (set) */
+	bool personal; /* if false a user owned sub directory will be created */
+} socket_dirs[] = {
+	{ .env  = "ATTACH_SOCKET_DIR", false },
+	{ .env  = "HOME",              true  },
+	{ .env  = "TMPDIR",            false },
+	{ .path = "/tmp",              false },
+};
 
 #define countof(arr) (sizeof(arr) / sizeof((arr)[0]))
+
+#include "replay.c"
 
 enum PacketType {
 	MSG_CONTENT = 0,
@@ -69,6 +78,7 @@ enum PacketType {
 	MSG_RESIZE  = 3,
 	MSG_EXIT    = 4,
 	MSG_PID     = 5,
+	MSG_REPLAY  = 6,
 };
 
 typedef struct {
@@ -95,10 +105,9 @@ struct Client {
 		STATE_DISCONNECTED,
 	} state;
 	bool need_resize;
-	enum {
-		CLIENT_READONLY = 1 << 0,
-		CLIENT_LOWPRIORITY = 1 << 1,
-	} flags;
+	bool replayed;    /* recorded output was sent, live output may follow */
+	bool skip_output; /* pty output of this iteration was part of the replay */
+	bool need_redraw; /* attached recently, force the application to redraw */
 	Client *next;
 };
 
@@ -116,12 +125,16 @@ typedef struct {
 	const char *session_name;
 	char host[255];
 	bool read_pty;
+	Replay replay;
+	bool resize_pending;         /* second step of a forced redraw */
+	struct winsize resize_ws;
+	struct timespec resize_due;
 } Server;
 
 static Server server = { .running = true, .exit_status = -1, .host = "@localhost" };
 static Client client;
 static struct termios orig_term, cur_term;
-static bool has_term, alternate_buffer, quiet, passthrough;
+static bool has_term;
 
 static struct sockaddr_un sockaddr = {
 	.sun_family = AF_UNIX,
@@ -208,7 +221,7 @@ static bool recv_packet(int socket, Packet *pkt) {
 static void info(const char *str, ...) {
 	va_list ap;
 	va_start(ap, str);
-	if (str && !quiet) {
+	if (str) {
 		fprintf(stderr, "%s: %s: ", server.name, server.session_name);
 		vfprintf(stderr, str, ap);
 		fprintf(stderr, "\r\n");
@@ -223,7 +236,7 @@ static void die(const char *s) {
 }
 
 static void usage(void) {
-	fprintf(stderr, "usage: abduco [-a|-A|-c|-n] [-p] [-r] [-q] [-l] [-f] [-e detachkey] name command\n");
+	fprintf(stderr, "usage: attach [-v] [name [command ...]]\n");
 	exit(EXIT_FAILURE);
 }
 
@@ -267,13 +280,6 @@ static pid_t session_exists(const char *name) {
 		pid = pkt.u.l;
 	close(server.socket);
 	return pid;
-}
-
-static bool session_alive(const char *name) {
-	struct stat sb;
-	return session_exists(name) &&
-	       stat(sockaddr.sun_path, &sb) == 0 &&
-	       S_ISSOCK(sb.st_mode) && (sb.st_mode & S_IXGRP) == 0;
 }
 
 static bool create_socket_dir(struct sockaddr_un *sockaddr) {
@@ -335,7 +341,7 @@ static bool create_socket_dir(struct sockaddr_un *sockaddr) {
 			continue;
 		}
 
-		if (!xsnprintf(sockaddr->sun_path+dirlen, maxlen-dirlen, ".abduco-%d", getpid()))
+		if (!xsnprintf(sockaddr->sun_path+dirlen, maxlen-dirlen, ".attach-%d", getpid()))
 			continue;
 
 		socklen_t socklen = offsetof(struct sockaddr_un, sun_path) + strlen(sockaddr->sun_path) + 1;
@@ -353,39 +359,23 @@ static bool create_socket_dir(struct sockaddr_un *sockaddr) {
 
 static bool set_socket_name(struct sockaddr_un *sockaddr, const char *name) {
 	const size_t maxlen = sizeof(sockaddr->sun_path);
-	const char *session_name = NULL;
-	char buf[maxlen];
 
-	if (name[0] == '/') {
-		if (strlen(name) >= maxlen) {
-			errno = ENAMETOOLONG;
-			return false;
-		}
-		strncpy(sockaddr->sun_path, name, maxlen);
-	} else if (name[0] == '.' && (name[1] == '.' || name[1] == '/')) {
-		char *cwd = getcwd(buf, sizeof buf);
-		if (!cwd)
-			return false;
-		if (!xsnprintf(sockaddr->sun_path, maxlen, "%s/%s", cwd, name))
-			return false;
-	} else {
-		if (!create_socket_dir(sockaddr))
-			return false;
-		if (strlen(sockaddr->sun_path) + strlen(name) + strlen(server.host) >= maxlen) {
-			errno = ENAMETOOLONG;
-			return false;
-		}
-		session_name = name;
-		strncat(sockaddr->sun_path, name, maxlen - strlen(sockaddr->sun_path) - 1);
-		strncat(sockaddr->sun_path, server.host, maxlen - strlen(sockaddr->sun_path) - 1);
+	/* names are file names in the socket directory, never paths */
+	if (!name[0] || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) {
+		errno = EINVAL;
+		return false;
 	}
+	if (!create_socket_dir(sockaddr))
+		return false;
+	if (strlen(sockaddr->sun_path) + strlen(name) + strlen(server.host) >= maxlen) {
+		errno = ENAMETOOLONG;
+		return false;
+	}
+	strncat(sockaddr->sun_path, name, maxlen - strlen(sockaddr->sun_path) - 1);
+	strncat(sockaddr->sun_path, server.host, maxlen - strlen(sockaddr->sun_path) - 1);
 
-	if (!session_name) {
-		strncpy(buf, sockaddr->sun_path, sizeof buf);
-		session_name = basename(buf);
-	}
-	setenv("ABDUCO_SESSION", session_name, 1);
-	setenv("ABDUCO_SOCKET", sockaddr->sun_path, 1);
+	setenv("ATTACH_SESSION", name, 1);
+	setenv("ATTACH_SOCKET", sockaddr->sun_path, 1);
 
 	return true;
 }
@@ -513,7 +503,9 @@ static bool create_session(const char *name, char * const argv[]) {
 	return true;
 }
 
-static bool attach_session(const char *name, const bool terminate) {
+/* Returns false if there is no such session, true once detached. Exits
+ * with the command's exit status if the session has ended. */
+static bool attach_session(const char *name) {
 	if (server.socket > 0)
 		close(server.socket);
 	if ((server.socket = session_connect(name)) == -1)
@@ -538,11 +530,10 @@ static bool attach_session(const char *name, const bool terminate) {
 		info("exited due to I/O errors");
 	} else {
 		info("session terminated with exit status %d", status);
-		if (terminate)
-			exit(status);
+		exit(status);
 	}
 
-	return terminate;
+	return true;
 }
 
 static int session_filter(const struct dirent *d) {
@@ -594,59 +585,33 @@ static int list_session(void) {
 
 int main(int argc, char *argv[]) {
 	int opt;
-	bool force = false;
-	char **cmd = NULL, action = '\0';
+	char **cmd = NULL;
 
-	char *default_cmd[4] = { "/bin/sh", "-c", getenv("ABDUCO_CMD"), NULL };
-	if (!default_cmd[2]) {
-		default_cmd[0] = ABDUCO_CMD;
+	/* without a command run $ATTACH_CMD, else the user's shell */
+	char *default_cmd[4] = { "/bin/sh", "-c", getenv("ATTACH_CMD"), NULL };
+	if (!default_cmd[2] || !default_cmd[2][0]) {
+		char *shell = getenv("SHELL");
+		default_cmd[0] = shell && shell[0] ? shell : ATTACH_DEFAULT_SHELL;
 		default_cmd[1] = NULL;
 	}
 
 	server.name = basename(argv[0]);
 	gethostname(server.host+1, sizeof(server.host) - 1);
 
-	while ((opt = getopt(argc, argv, "aAclne:fpqrv")) != -1) {
+	while ((opt = getopt(argc, argv, "v")) != -1) {
 		switch (opt) {
-		case 'a':
-		case 'A':
-		case 'c':
-		case 'n':
-			action = opt;
-			break;
-		case 'e':
-			if (!optarg)
-				usage();
-			if (optarg[0] == '^' && optarg[1])
-				optarg[0] = CTRL(optarg[1]);
-			KEY_DETACH = optarg[0];
-			break;
-		case 'f':
-			force = true;
-			break;
-		case 'p':
-			passthrough = true;
-			break;
-		case 'q':
-			quiet = true;
-			break;
-		case 'r':
-			client.flags |= CLIENT_READONLY;
-			break;
-		case 'l':
-			client.flags |= CLIENT_LOWPRIORITY;
-			break;
 		case 'v':
-			puts("abduco-"VERSION" © 2013-2018 Marc André Tanner");
+			puts("attach-"VERSION", a fork of abduco 0.6 © 2013-2018 Marc André Tanner");
 			exit(EXIT_SUCCESS);
 		default:
 			usage();
 		}
 	}
 
-	/* collect the session name if trailing args */
-	if (optind < argc)
-		server.session_name = argv[optind];
+	/* without a session name list the sessions */
+	if (optind >= argc)
+		exit(list_session());
+	server.session_name = argv[optind];
 
 	/* if yet more trailing arguments, they must be the command */
 	if (optind + 1 < argc)
@@ -654,22 +619,7 @@ int main(int argc, char *argv[]) {
 	else
 		cmd = default_cmd;
 
-	if (server.session_name && !isatty(STDIN_FILENO))
-		passthrough = true;
-
-	if (passthrough) {
-		if (!action)
-			action = 'a';
-		quiet = true;
-		client.flags |= CLIENT_LOWPRIORITY;
-	}
-
-	if (!action && !server.session_name)
-		exit(list_session());
-	if (!action || !server.session_name)
-		usage();
-
-	if (!passthrough && tcgetattr(STDIN_FILENO, &orig_term) != -1) {
+	if (tcgetattr(STDIN_FILENO, &orig_term) != -1) {
 		server.term = orig_term;
 		has_term = true;
 	}
@@ -679,40 +629,15 @@ int main(int argc, char *argv[]) {
 		server.winsize.ws_row = 25;
 	}
 
-	server.read_pty = (action == 'n');
+	replay_init(&server.replay, REPLAY_BUFFER_SIZE);
 
-	redo:
-	switch (action) {
-	case 'n':
-	case 'c':
-		if (force) {
-			if (session_alive(server.session_name)) {
-				info("session exists and has not yet terminated");
-				return 1;
-			}
-			if (session_exists(server.session_name))
-				attach_session(server.session_name, false);
-		}
-		if (!create_session(server.session_name, cmd))
-			die("create-session");
-		if (action == 'n')
-			break;
-		/* fall through */
-	case 'a':
-		if (!attach_session(server.session_name, true))
-			die("attach-session");
-		break;
-	case 'A':
-		if (session_alive(server.session_name)) {
-			if (!attach_session(server.session_name, true))
-				die("attach-session");
-		} else if (!attach_session(server.session_name, !force)) {
-			force = false;
-			action = 'c';
-			goto redo;
-		}
-		break;
-	}
+	/* attach to the session, or create it if there is none */
+	if (attach_session(server.session_name))
+		return 0;
+	if (!create_session(server.session_name, cmd))
+		die("create-session");
+	if (!attach_session(server.session_name))
+		die("attach-session");
 
 	return 0;
 }

@@ -1,0 +1,78 @@
+#!/bin/sh
+#
+# attach-picker: choose an attach session when a terminal opens.
+# Copyright (c) 2026 Jaime Hernandez, ISC license, see LICENSE.
+#
+#   attach-picker [host ...]
+#
+# Lists the sessions of every host as host:name. Enter attaches to the
+# highlighted session. To create one, type host:name (a bare name goes to
+# the first host) and press Enter. Detaching brings the list back; Esc
+# leaves for a normal shell.
+#
+# Hosts are ssh destinations, "local" is this machine. Without arguments
+# $ATTACH_HOSTS is used, else "local". Needs fzf, and key based ssh logins
+# for remote hosts. Meant as a terminal's startup command, e.g. for Ghostty:
+#
+#   command = /usr/local/bin/attach-picker local my-server
+
+# terminals may start this without the login shell's PATH
+PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+shell=${SHELL:-/bin/sh}
+
+# host lists are split on spaces, never expanded as file name patterns
+set -f
+# shellcheck disable=SC2086
+[ $# -gt 0 ] || set -- ${ATTACH_HOSTS:-local}
+hosts=$*
+default=$1
+
+if ! command -v fzf >/dev/null 2>&1; then
+	echo "attach-picker: fzf is not installed, see https://github.com/junegunn/fzf" >&2
+	exec "$shell" -l
+fi
+
+list() {
+	for h in $hosts; do
+		if [ "$h" = local ]; then
+			attach 2>/dev/null
+		else
+			ssh -o ConnectTimeout=3 -o BatchMode=yes "$h" attach 2>/dev/null
+		fi | awk -F '\t' -v h="$h" 'NR > 1 { print h ":" $NF }'
+	done
+}
+
+open() {
+	if [ "$1" = local ]; then
+		attach -- "$2" "$shell" -l
+	else
+		# the name is checked below, so single quotes suffice
+		ssh -t "$1" "attach -- '$2' \"\$SHELL\" -l"
+	fi
+}
+
+while :; do
+	# with no match fzf prints only the query, which names a new session
+	pick=$(list | fzf --print-query --prompt='session> ' \
+		--header="Enter: attach · new: host:name (bare name: $default) · Esc: shell")
+	# 130: Esc or Ctrl+C
+	[ $? -eq 130 ] && break
+	pick=$(printf '%s\n' "$pick" | tail -n 1)
+	[ -n "$pick" ] || break
+
+	case $pick in
+	*:*) host=${pick%%:*} name=${pick#*:} ;;
+	*)   host=$default name=$pick ;;
+	esac
+	[ -n "$host" ] || host=$default
+	case $name in
+	''|*[!A-Za-z0-9._-]*)
+		echo "attach-picker: use letters, digits, '.', '_' and '-' in session names" >&2
+		sleep 2
+		continue
+		;;
+	esac
+	open "$host" "$name"
+done
+
+exec "$shell" -l

@@ -1,6 +1,4 @@
-/config.h
-/config.mk
-/abduco
+/attach
 *.css
 *.gcda
 *.gcno

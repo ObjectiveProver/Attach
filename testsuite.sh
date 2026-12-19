@@ -1,11 +1,9 @@
 #!/bin/sh
 
-ABDUCO="./abduco"
-# set detach key explicitly in case it was changed in config.h
-ABDUCO_OPTS="-e ^\\"
+ATTACH="./bin/attach"
 
-[ ! -z "$1" ] && ABDUCO="$1"
-[ ! -x "$ABDUCO" ] && echo "usage: $0 /path/to/abduco" && exit 1
+[ ! -z "$1" ] && ATTACH="$1"
+[ ! -x "$ATTACH" ] && echo "usage: $0 /path/to/attach" && exit 1
 
 TESTS_OK=0
 TESTS_RUN=0
@@ -15,60 +13,52 @@ detach() {
 	printf ""
 }
 
-dvtm_cmd() {
-	printf "$1\n"
-	sleep 1
+# the server clears the screen before replaying the session's recorded output
+expected_attach_prolog() {
+	printf '\033[H\033[2J'
 }
 
-dvtm_session() {
-	sleep 1
-	dvtm_cmd 'c'
-	dvtm_cmd 'c'
-	dvtm_cmd 'c'
-	sleep 1
-	dvtm_cmd ' '
-	dvtm_cmd ' '
-	dvtm_cmd ' '
-	sleep 1
-	dvtm_cmd 'qq'
-}
-
-expected_abduco_prolog() {
-	printf "[?1049h[H"
+# terminal state reset by the client when it exits, see TERMINAL_RESET in client.c
+expected_attach_reset() {
+	printf '\033[r\033[<99u\033[=0;1u\033[?1049l\033[<99u\033[=0;1u\033[>4;0m\033[?1l\033>'
+	printf '\033[?9l\033[?1000l\033[?1002l\033[?1003l\033[?1005l\033[?1006l\033[?1015l\033[?1016l'
+	printf '\033[?1004l\033[?2004l\033[?2026l\033[?2031l\033[?2048l\033[?7h\033[?25h\033[0 q\033[0m'
+	printf '\033[999;1H\n'
 }
 
 # $1 => session-name, $2 => exit status
-expected_abduco_epilog() {
-	echo "[?25h[?1049labduco: $1: session terminated with exit status $2"
+expected_attach_epilog() {
+	expected_attach_reset
+	echo "attach: $1: session terminated with exit status $2"
 }
 
-# $1 => session-name, $2 => cmd to run
-expected_abduco_attached_output() {
-	expected_abduco_prolog
-	$2
-	expected_abduco_epilog "$1" $?
+# $1 => session-name, $2 => shell command to run
+expected_attach_attached_output() {
+	expected_attach_prolog
+	sh -c "$2"
+	expected_attach_epilog "$1" $?
 }
 
-# $1 => session-name, $2 => cmd to run
-expected_abduco_detached_output() {
-	expected_abduco_prolog
-	$2 >/dev/null 2>&1
-	expected_abduco_epilog "$1" $?
+# output produced while detached is replayed on attach
+# $1 => session-name, $2 => shell command to run
+expected_attach_detached_output() {
+	expected_attach_attached_output "$1" "$2"
 }
 
 check_environment() {
-	[ "`$ABDUCO | wc -l`" -gt 1 ] && echo Abduco session exists && exit 1;
-	pgrep abduco && echo Abduco process exists && exit 1;
+	[ "`$ATTACH | wc -l`" -gt 1 ] && echo Attach session exists && exit 1;
+	# only processes of the binary under test, not unrelated sessions
+	pgrep -f "^$ATTACH " && echo Attach process exists && exit 1;
 	return 0;
 }
 
 test_non_existing_command() {
 	check_environment || return 1;
-	$ABDUCO -c test ./non-existing-command >/dev/null 2>&1
+	$ATTACH test ./non-existing-command >/dev/null 2>&1
 	check_environment || return 1;
 }
 
-# $1 => session-name, $2 => command to execute
+# $1 => session-name, $2 => shell command to execute
 run_test_attached() {
 	check_environment || return 1;
 
@@ -79,9 +69,9 @@ run_test_attached() {
 
 	TESTS_RUN=$((TESTS_RUN + 1))
 	echo -n "Running test attached: $name "
-	expected_abduco_attached_output "$name" "$cmd" > "$output_expected" 2>&1
+	expected_attach_attached_output "$name" "$cmd" > "$output_expected" 2>&1
 
-	if $ABDUCO -c "$name" $cmd 2>&1 | sed 's/.$//' > "$output" && sleep 1 &&
+	if $ATTACH "$name" sh -c "$cmd" 2>&1 | sed 's/.$//' > "$output" && sleep 1 &&
 	   diff -u "$output_expected" "$output" && check_environment; then
 		rm "$output" "$output_expected"
 		TESTS_OK=$((TESTS_OK + 1))
@@ -93,7 +83,7 @@ run_test_attached() {
 	fi
 }
 
-# $1 => session-name, $2 => command to execute
+# $1 => session-name, $2 => shell command to execute
 run_test_detached() {
 	check_environment || return 1;
 
@@ -104,10 +94,11 @@ run_test_detached() {
 
 	TESTS_RUN=$((TESTS_RUN + 1))
 	echo -n "Running test detached: $name "
-	expected_abduco_detached_output "$name" "$cmd" > "$output_expected" 2>&1
+	expected_attach_detached_output "$name" "$cmd" > "$output_expected" 2>&1
 
-	if $ABDUCO -n "$name" $cmd >/dev/null 2>&1 && sleep 1 &&
-	   $ABDUCO -a "$name" 2>&1 | sed 's/.$//' > "$output" &&
+	# the command starts after the client has detached
+	if detach | $ATTACH "$name" sh -c 'sleep 2; exec sh -c "$1"' sh "$cmd" >/dev/null 2>&1 && sleep 2 &&
+	   $ATTACH "$name" 2>&1 | sed 's/.$//' > "$output" &&
 	   diff -u "$output_expected" "$output" && check_environment; then
 		rm "$output" "$output_expected"
 		TESTS_OK=$((TESTS_OK + 1))
@@ -119,7 +110,7 @@ run_test_detached() {
 	fi
 }
 
-# $1 => session-name, $2 => command to execute
+# $1 => session-name, $2 => shell command to execute
 run_test_attached_detached() {
 	check_environment || return 1;
 
@@ -130,36 +121,11 @@ run_test_attached_detached() {
 
 	TESTS_RUN=$((TESTS_RUN + 1))
 	echo -n "Running test: $name "
-	$cmd >/dev/null 2>&1
-	expected_abduco_epilog "$name" $? > "$output_expected" 2>&1
+	sh -c "$cmd" >/dev/null 2>&1
+	expected_attach_epilog "$name" $? | tail -1 > "$output_expected" 2>&1
 
-	if detach | $ABDUCO $ABDUCO_OPTS -c "$name" $cmd >/dev/null 2>&1 && sleep 3 &&
-	   $ABDUCO -a "$name" 2>&1 | tail -1 | sed 's/.$//' > "$output" &&
-	   diff -u "$output_expected" "$output" && check_environment; then
-		rm "$output" "$output_expected"
-		TESTS_OK=$((TESTS_OK + 1))
-		echo "OK"
-		return 0
-	else
-		echo "FAIL"
-		return 1
-	fi
-}
-
-run_test_dvtm() {
-	echo -n "Running dvtm test: "
-	if ! which dvtm >/dev/null 2>&1; then
-		echo "SKIPPED"
-		return 0;
-	fi
-
-	TESTS_RUN=$((TESTS_RUN + 1))
-	local name="dvtm"
-	local output="$name.out"
-	local output_expected="$name.expected"
-
-	: > "$output_expected"
-	if dvtm_session | $ABDUCO -c "$name" > "$output" 2>&1 &&
+	if detach | $ATTACH "$name" sh -c "$cmd" >/dev/null 2>&1 && sleep 3 &&
+	   $ATTACH "$name" 2>&1 | tail -1 | sed 's/.$//' > "$output" &&
 	   diff -u "$output_expected" "$output" && check_environment; then
 		rm "$output" "$output_expected"
 		TESTS_OK=$((TESTS_OK + 1))
@@ -209,7 +175,5 @@ chmod +x long-running.sh
 run_test_attached_detached "attach-detach" "./long-running.sh"
 
 rm ./long-running.sh
-
-run_test_dvtm
 
 [ $TESTS_OK -eq $TESTS_RUN ]

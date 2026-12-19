@@ -18,6 +18,7 @@ static void print_packet(const char *prefix, Packet *pkt) {
 		[MSG_RESIZE]  = "RESIZE",
 		[MSG_EXIT]    = "EXIT",
 		[MSG_PID]     = "PID",
+		[MSG_REPLAY]  = "REPLAY",
 	};
 	const char *type = "UNKNOWN";
 	if (pkt->type < countof(msgtype) && msgtype[pkt->type])
@@ -26,15 +27,11 @@ static void print_packet(const char *prefix, Packet *pkt) {
 	fprintf(stderr, "%s: %s ", prefix, type);
 	switch (pkt->type) {
 	case MSG_CONTENT:
+	case MSG_REPLAY:
 		fwrite(pkt->u.msg, pkt->len, 1, stderr);
 		break;
 	case MSG_RESIZE:
 		fprintf(stderr, "%"PRIu16"x%"PRIu16, pkt->u.ws.cols, pkt->u.ws.rows);
-		break;
-	case MSG_ATTACH:
-		fprintf(stderr, "readonly: %d low-priority: %d",
-			pkt->u.i & CLIENT_READONLY,
-			pkt->u.i & CLIENT_LOWPRIORITY);
 		break;
 	case MSG_EXIT:
 		fprintf(stderr, "status: %"PRIu32, pkt->u.i);

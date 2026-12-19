@@ -1,3 +1,6 @@
+/* how long the pty stays one row smaller to make the application redraw */
+#define REDRAW_RESIZE_DELAY_MS 100
+
 #define FD_SET_MAX(fd, set, maxfd) do { \
 		FD_SET(fd, set);        \
 		if (fd > maxfd)         \
@@ -16,18 +19,6 @@ static void client_free(Client *c) {
 	if (c && c->socket > 0)
 		close(c->socket);
 	free(c);
-}
-
-static void server_sink_client() {
-	if (!server.clients || !server.clients->next)
-		return;
-	Client *target = server.clients;
-	server.clients = target->next;
-	Client *dst = server.clients;
-	while (dst->next)
-		dst = dst->next;
-	target->next = NULL;
-	dst->next = target;
 }
 
 static void server_mark_socket_exec(bool exec, bool usr) {
@@ -117,6 +108,85 @@ static bool server_send_packet(Client *c, Packet *pkt) {
 	return false;
 }
 
+static void server_send_data(Client *c, uint32_t type, const char *buf, size_t len) {
+	Packet pkt = { .type = type };
+	while (len > 0 && c->state != STATE_DISCONNECTED) {
+		size_t n = len < sizeof(pkt.u.msg) ? len : sizeof(pkt.u.msg);
+		memcpy(pkt.u.msg, buf, n);
+		pkt.len = n;
+		server_send_packet(c, &pkt);
+		buf += n;
+		len -= n;
+	}
+}
+
+/* Sends the recorded output, preceded by the terminal modes in effect at its
+ * start. Live output follows from the next pty read on. */
+static void server_send_replay(Client *c) {
+	Replay *r = &server.replay;
+	char buf[4096];
+	size_t len;
+
+	c->replayed = true;
+	c->skip_output = true;
+	if (r->max == 0)
+		return;
+
+	len = snprintf(buf, sizeof buf, "\033[H\033[2J");
+	len += modes_restore_sequence(&r->modes, buf + len, sizeof(buf) - len);
+	server_send_data(c, MSG_REPLAY, buf, len);
+	if (r->buf)
+		server_send_data(c, MSG_REPLAY, r->buf + r->start, r->end - r->start);
+	len = vt_pending(&r->in, buf, sizeof buf);
+	server_send_data(c, MSG_REPLAY, buf, len);
+}
+
+static void server_resize(Client *c, Packet *pkt) {
+	struct winsize ws = { 0 }, cur;
+	ws.ws_row = pkt->u.ws.rows;
+	ws.ws_col = pkt->u.ws.cols;
+	server.resize_pending = false;
+	debug("server-ioct: TIOCSWINSZ\n");
+	if (c->need_redraw && ws.ws_row > 1 && ioctl(server.pty, TIOCGWINSZ, &cur) != -1 &&
+	    cur.ws_row == ws.ws_row && cur.ws_col == ws.ws_col) {
+		/* applications ignore a SIGWINCH which does not come with a
+		 * size change, shrink the pty and restore its size shortly after */
+		struct winsize shrunk = ws;
+		shrunk.ws_row--;
+		ioctl(server.pty, TIOCSWINSZ, &shrunk);
+		server.resize_ws = ws;
+		server.resize_pending = true;
+		clock_gettime(CLOCK_MONOTONIC, &server.resize_due);
+		server.resize_due.tv_nsec += REDRAW_RESIZE_DELAY_MS * 1000000L;
+		if (server.resize_due.tv_nsec >= 1000000000L) {
+			server.resize_due.tv_sec++;
+			server.resize_due.tv_nsec -= 1000000000L;
+		}
+	} else {
+		ioctl(server.pty, TIOCSWINSZ, &ws);
+	}
+}
+
+/* Restores the pty size after a forced redraw once it is due. Returns the
+ * select timeout until then, NULL if nothing is pending. */
+static struct timeval *server_pending_resize(struct timeval *tv) {
+	if (!server.resize_pending)
+		return NULL;
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	long ms = (server.resize_due.tv_sec - now.tv_sec) * 1000 +
+	          (server.resize_due.tv_nsec - now.tv_nsec) / 1000000;
+	if (ms <= 0) {
+		server.resize_pending = false;
+		ioctl(server.pty, TIOCSWINSZ, &server.resize_ws);
+		kill(-server.pid, SIGWINCH);
+		return NULL;
+	}
+	tv->tv_sec = ms / 1000;
+	tv->tv_usec = (ms % 1000) * 1000;
+	return tv;
+}
+
 static void server_pty_died_handler(int sig) {
 	int errsv = errno;
 	pid_t pid;
@@ -195,8 +265,9 @@ static void server_mainloop(void) {
 		fd_set readfds = new_readfds;
 		fd_set writefds = new_writefds;
 		FD_SET_MAX(server.socket, &readfds, fdmax);
+		struct timeval tv, *timeout = server_pending_resize(&tv);
 
-		if (select(fdmax+1, &readfds, &writefds, NULL, NULL) == -1) {
+		if (select(fdmax+1, &readfds, &writefds, NULL, timeout) == -1) {
 			if (errno == EINTR)
 				continue;
 			die("server-mainloop");
@@ -215,6 +286,8 @@ static void server_mainloop(void) {
 
 		if (FD_ISSET(server.pty, &readfds))
 			pty_data = server_read_pty(&server_packet);
+		if (pty_data)
+			replay_write(&server.replay, server_packet.u.msg, server_packet.len);
 
 		for (Client **prev_next = &server.clients, *c = server.clients; c;) {
 			if (FD_ISSET(c->socket, &readfds) && server_recv_packet(c, &client_packet)) {
@@ -223,19 +296,14 @@ static void server_mainloop(void) {
 					server_write_pty(&client_packet);
 					break;
 				case MSG_ATTACH:
-					c->flags = client_packet.u.i;
-					if (c->flags & CLIENT_LOWPRIORITY)
-						server_sink_client();
+					c->need_redraw = true;
+					server_send_replay(c);
 					break;
 				case MSG_RESIZE:
 					c->state = STATE_ATTACHED;
-					if (!(c->flags & CLIENT_READONLY) && c == server.clients) {
-						debug("server-ioct: TIOCSWINSZ\n");
-						struct winsize ws = { 0 };
-						ws.ws_row = client_packet.u.ws.rows;
-						ws.ws_col = client_packet.u.ws.cols;
-						ioctl(server.pty, TIOCSWINSZ, &ws);
-					}
+					if (c == server.clients)
+						server_resize(c, &client_packet);
+					c->need_redraw = false;
 					kill(-server.pid, SIGWINCH);
 					break;
 				case MSG_EXIT:
@@ -268,9 +336,11 @@ static void server_mainloop(void) {
 
 			FD_SET_MAX(c->socket, &new_readfds, new_fdmax);
 
-			if (pty_data)
+			if (pty_data && c->replayed && !c->skip_output)
 				server_send_packet(c, &server_packet);
-			if (!server.running) {
+			c->skip_output = false;
+			/* the exit status follows the replay of the final output */
+			if (!server.running && c->replayed) {
 				if (server.exit_status != -1) {
 					Packet pkt = {
 						.type = MSG_EXIT,

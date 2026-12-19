@@ -1,185 +1,205 @@
-# abduco a tool for session {at,de}tach support
+# Attach
 
-[abduco](https://www.brain-dump.org/projects/abduco) provides
-session management i.e. it allows programs to be run independently
-from their controlling terminal. That is programs can be detached -
-run in the background - and then later reattached. Together with
-[dvtm](https://www.brain-dump.org/projects/dvtm) it provides a
-simpler and cleaner alternative to tmux or screen.
+Keep programs running in a terminal after you close it or lose the
+connection, and come back to them exactly where you left off.
 
-![abduco+dvtm demo](https://raw.githubusercontent.com/martanne/abduco/gh-pages/screencast.gif#center)
+```
+$ attach work             # start a session called "work" with your shell
+  ... run something long, then press Ctrl+\ to detach ...
+$ attach                  # list sessions
+$ attach work             # pick it up again, screen and all
+```
 
-abduco is in many ways very similar to [dtach](http://dtach.sf.net)
-but is a completely independent implementation which is actively maintained,
-contains no legacy code, provides a few additional features, has a
-cleaner, more robust implementation and is distributed under the
-[ISC license](https://raw.githubusercontent.com/martanne/abduco/master/LICENSE)
+Attach is for the case where you SSH into a machine, start something that
+takes a while (Claude Code, a build, a REPL, a log tail) and want it to
+survive the laptop going to sleep or the Wi-Fi dropping. It does that one
+job: unlike tmux or screen it has no windows, panes, status bar or prefix
+key. Your terminal stays your terminal, so its own tabs, splits, scrollback,
+search and copy and paste keep working as usual.
 
-## News
+It is a fork of [abduco](https://github.com/martanne/abduco) by Marc André
+Tanner, with these changes:
 
- * [abduco-0.6](https://www.brain-dump.org/projects/abduco/abduco-0.6.tar.gz)
-   [released](https://lists.suckless.org/dev/1603/28589.html) (24.03.2016)
- * [abduco-0.5](https://www.brain-dump.org/projects/abduco/abduco-0.5.tar.gz)
-   [released](https://lists.suckless.org/dev/1601/28094.html) (09.01.2016)
- * [abduco-0.4](https://www.brain-dump.org/projects/abduco/abduco-0.4.tar.gz)
-   [released](https://lists.suckless.org/dev/1503/26027.html) (18.03.2015)
- * [abduco-0.3](https://www.brain-dump.org/projects/abduco/abduco-0.3.tar.gz)
-   [released](https://lists.suckless.org/dev/1502/25557.html) (19.02.2015)
- * [abduco-0.2](https://www.brain-dump.org/projects/abduco/abduco-0.2.tar.gz)
-   [released](https://lists.suckless.org/dev/1411/24447.html) (15.11.2014)
- * [abduco-0.1](https://www.brain-dump.org/projects/abduco/abduco-0.1.tar.gz)
-   [released](https://lists.suckless.org/dev/1407/22703.html) (05.07.2014)
- * [Initial announcement](https://lists.suckless.org/dev/1403/20372.html)
-   on the suckless development mailing list (08.03.2014)
+- **Detaching works in modern programs.** Programs like Claude Code switch
+  the terminal to the kitty keyboard protocol, which sends Ctrl+\ as an
+  escape sequence. Attach recognises it (and xterm's modifyOtherKeys form)
+  instead of only the plain byte, and never inside pasted text.
+- **The screen comes back on reattach.** The server keeps the last 1 MiB
+  of output and replays it, instead of leaving a blank screen until you
+  press Ctrl+L. Terminal modes the program had set (bracketed paste, mouse,
+  keyboard protocol, alternate screen) are restored too.
+- **Scrollback works.** Sessions use the terminal's normal screen, so you
+  can scroll up through their output.
+- **Your terminal is left clean on detach.** Modes the program enabled are
+  switched off again, so the shell you return to doesn't receive garbled
+  keys.
+- **It starts your shell** when no command is given.
+- **One static binary** that runs on any x86-64 Linux, nothing to install
+  with it.
+- **A session picker** for opening a terminal straight into a session,
+  see below.
+- **Less to learn.** abduco's `-a`, `-A`, `-c` and `-n` actions are replaced
+  by a single `attach name [command]`, and its `-e`, `-f`, `-l`, `-p`, `-q`
+  and `-r` options are gone, as are session names given as file paths,
+  `config.h` (the defaults are now set at the top of `attach.c`), the
+  `./configure` script and support for systems other than Linux (BSD,
+  macOS, AIX, Solaris).
 
-## Download
+## Install
 
-Either download the latest [source tarball](https://github.com/martanne/abduco/releases),
-compile and install it
+Attach comes as two ready to use files, and installing means copying them:
 
-    ./configure && make && sudo make install
+- `bin/attach`, the program, goes on every machine where sessions run. It
+  is a static binary for x86-64 Linux that doesn't depend on any library.
+- `bin/attach-picker`, the optional [session picker](#session-picker), goes
+  on the machine where your terminal app runs (Linux or macOS). It is a
+  shell script.
 
-or use one of the distribution provided
-[binary packages](https://repology.org/project/abduco/packages).
+```
+# Install `attach` binary
+sudo install -m 0755 bin/attach /usr/local/bin/attach
 
-## Quickstart
+# Install session picker
+mkdir -p ~/.local/bin && cp bin/attach-picker ~/.local/bin/
+```
 
-In order to create a new session `abduco` requires a session name
-as well as an command which will be run. If no command is given
-the environment variable `$ABDUCO_CMD` is examined and if not set
-`dvtm` is executed. Therefore assuming `dvtm` is located somewhere
-in `$PATH` a new session named *demo* is created with:
+The manual page (`man attach`) is not part of this: it is installed with
+`make install`, see below.
 
-    $ abduco -c demo
+To put Attach on another server, copy the same binary:
 
-An arbitrary application can be started as follows:
+```
+# Copy the `attach` binary to a temp folder
+scp bin/attach my-server:/tmp/attach
 
-    $ abduco -c session-name your-application
+# Install it
+ssh -t my-server sudo install -m 0755 /tmp/attach /usr/local/bin/attach
+```
 
-`CTRL-\` detaches from the active session. This detach key can be
-changed by means of the `-e` command line option, `-e ^q` would
-for example set it to `CTRL-q`.
+Check it with `attach -v`. For other CPU architectures (e.g. arm64) build
+it on such a machine, see [Build](#build).
 
-To get an overview of existing session run `abduco` without any
-arguments.
+For convenience, `sudo make install` copies both files to `/usr/local/bin`
+and adds the manual page (`man attach`); `make install PREFIX=$HOME/.local`
+installs for your user only, without `sudo`. It only copies, it never
+compiles anything. `make install-completion` adds zsh completion and
+`make uninstall` removes everything again.
 
-    $ abduco
-    Active sessions (on host debbook)
-    * Thu    2015-03-12 12:05:20    demo-active
-    + Thu    2015-03-12 12:04:50    demo-finished
-      Thu    2015-03-12 12:03:30    demo
+## Use
 
-A leading asterisk `*` indicates that at least one client is
-connected. A leading plus `+` denotes that the session terminated,
-attaching to it will print its exit status.
+| Command | What it does |
+| --- | --- |
+| `attach` | List sessions |
+| `attach name [command]` | Attach to a session, or create it if there is none |
+| Ctrl+\ | Detach, the session keeps running |
 
-A session can be reattached by using the `-a` command line option
-in combination with the session name which was used during session
-creation.
+Without a command a session runs `$ATTACH_CMD` if it is set, else your
+`$SHELL`. To run a program directly: `attach claude claude`. The command
+is only used when the session is created. Use `attach -- name` for a name
+that starts with `-`.
 
-    $ abduco -a demo
+The session list looks like this:
 
-If you encounter problems with incomplete redraws or other
-incompatibilities it is recommended to run your applications
-within [dvtm](https://github.com/martanne/dvtm) under abduco:
+```
+Active sessions (on host my-server)
+* Fri    2026-12-19 10:12:40    4242    work
++ Fri    2026-12-19 09:58:02    4107    build
+  Fri    2026-12-19 09:30:15    3920    notes
+```
 
-    $ abduco -c demo dvtm your-application
+`*` means someone is attached right now. `+` means the program has ended
+while nobody was attached; attaching shows its exit status. The number is
+the session's process id.
 
-Check out the manual page for further information and all available
-command line options.
+Sessions are kept in `~/.attach` (set `ATTACH_SOCKET_DIR` to move them).
+Inside a session, `$ATTACH_SESSION` holds its name. `man attach` has the
+details.
 
-## Improvements over dtach
+### Things to Fix Later
 
- * **session list**, available by executing `abduco` without any arguments,
-   indicating whether clients are connected or the command has already
-   terminated.
+- When you reattach, the replay of earlier output is added to your
+  terminal's scrollback again, so long sessions appear there more than once.
+- If the window size changed while you were detached, replayed lines can
+  wrap differently until the program redraws.
+- A session survives the network dropping and you logging out (unless
+  systemd is set to kill a user's processes on logout, `KillUserProcesses`),
+  but not the machine rebooting.
 
- * the **session exit status** of the command being run is always kept and
-   reported either upon command termination or on reconnection
-   e.g. the following works:
+## Session picker
 
-        $ abduco -n demo true && abduco -a demo
-        abduco: demo: session terminated with exit status 0
+`bin/attach-picker` opens every new terminal window straight into a list of
+your sessions, across several machines:
 
- * **read only sessions** if the `-r` command line argument is used when
-   attaching to a session, then all keyboard input is ignored and the
-   client is a passive observer only.
+```
+  claude-vm:claude
+  my-server:build
+> my-server:work
+  Enter: attach · new: host:name (bare name: my-server) · Esc: shell
+session>
+```
 
-   Note that this is not a security feature, but only a convenient way to
-   avoid accidental keyboard input.
+- **Enter** attaches to the highlighted session.
+- To **create** one, type `host:name` (or just `name` for the first host)
+  and press Enter. Enter picks a highlighted match first, so the new name
+  must not match an existing session.
+- **Detaching** brings the list back, so the window stays open.
+- **Esc** gives you a normal shell instead.
 
-   If you want to make your abduco session available to another user
-   in a read only fashion, use [socat](http://www.dest-unreach.org/socat/)
-   to proxy the abduco socket in a unidirectional (from the abduco server
-   to the client, but not vice versa) way.
+The picker runs on the machine where your terminal app runs (it works on
+Linux and macOS) and reaches the others over SSH. It needs:
 
-   Start your to be shared session, make sure only you have access to
-   the `private` directory:
+- [fzf](https://github.com/junegunn/fzf) on that machine (`brew install fzf`,
+  `sudo apt install fzf`).
+- `attach` installed on every listed machine.
+- SSH logins with keys (no password prompts) to the remote machines.
 
-        $ abduco -c /tmp/abduco/private/session
+Copy the script to your terminal's machine (see [Install](#install)), e.g.
+to `~/.local/bin/attach-picker`, and make it your terminal's startup command,
+listing the machines to show. Names are SSH destinations, as in
+`~/.ssh/config`; `local` lists sessions on the terminal's machine itself
+(Linux only, as that's where `attach` runs). In
+[Ghostty](https://ghostty.org), add to its config file, with the full path:
 
-   Then proxy the socket in unidirectional mode `-u` to a directory
-   where the desired observers have sufficient access rights:
+```
+command = /home/you/.local/bin/attach-picker my-server claude-vm
+```
 
-        $ socat -u unix-connect:/tmp/abduco/private/session unix-listen:/tmp/abduco/public/read-only &
+New sessions typed without a host go to the first machine in the list. You
+can also set `ATTACH_HOSTS="my-server claude-vm"` instead of passing the
+machines as arguments. Sessions are started with a login shell
+(`$SHELL -l`) on the target machine.
 
-   Now the observers can connect to the read-only side of the socket:
+Other terminals have the same kind of setting, e.g. `shell` in kitty or
+`terminal.shell` in Alacritty.
 
-        $ abduco -a /tmp/abduco/public/read-only
+## Build
 
-   communication in the other direction will not be possible and keyboard
-   input will hence be discarded.
+You need `make`, a C compiler and musl, e.g. on Debian or Ubuntu:
 
- * **better resize handling** on shared sessions, resize request are only
-   processed if they are initiated by the most recently connected, non
-   read only client.
+```
+sudo apt install build-essential musl-tools
+make
+```
 
- * **socket recreation** by sending the `SIGUSR1` signal to the server
-   process. In case the unix domain socket was removed by accident it
-   can be recreated. The simplest way to find out the server process
-   id is to look for abduco processes which are reparented to the init
-   process.
+This writes the static binary to `bin/attach`. musl is used instead of the
+system's glibc because a static glibc binary still loads system libraries
+at runtime to look up users. The binary is built hardened (stack
+protector, position independent, read-only relocations).
 
-        $ pgrep -P 1 abduco
+To change defaults such as the detach key or the replay buffer size
+(`REPLAY_BUFFER_SIZE`, 0 turns replay off), edit the settings at the top
+of `attach.c` and run `make` again.
 
-   After finding the correct PID the socket can be recreated with
+For development:
 
-        $ kill -USR1 $PID
-
-   If the abduco binary itself has also been deleted, but a session is
-   still running, use the following command to bring back the session:
-
-        $ /proc/$PID/exe
-
- * **improved socket permissions** the session sockets are by default either
-   stored in `$HOME/.abduco` or `/tmp/abduco/$USER` in both cases it is
-   made sure that only the owner has access to the respective directory.
-
-## Development
-
-You can always fetch the current code base from the git repository
-located at [Github](https://github.com/martanne/abduco/) or
-[Sourcehut](https://git.sr.ht/~martanne/abduco).
-
-If you have comments, suggestions, ideas, a bug report, a patch or something
-else related to abduco then write to the
-[suckless developer mailing list](https://suckless.org/community)
-or contact me directly.
-
-### Debugging
-
-The protocol content exchanged between client and server can be dumped
-to temporary files as follows:
-
-    $ make debug
-    $ ./abduco -n debug [command-to-debug] 2> server-log
-    $ ./abduco -a debug 2> client-log
-
-If you want to run client and server with one command (e.g. using the `-c`
-option) then within `gdb` the option `set follow-fork-mode {child,parent}`
-might be useful. Similarly to get a syscall trace `strace -o abduco -ff
-[abduco-cmd]` proved to be handy.
+- `make debug` builds `./attach` with debug output: run
+  `./attach debug [command] 2> server-log`, detach, then
+  `./attach debug 2> client-log` to see the traffic between client and
+  server (the first log also holds the creating client's lines).
+- `make test` runs the test suite against `bin/attach`. It needs a
+  terminal, and uses its own temporary session folder.
 
 ## License
 
-abduco is licensed under the [ISC license](https://raw.githubusercontent.com/martanne/abduco/master/LICENSE)
+ISC, see [LICENSE](LICENSE). Copyright (c) 2013-2018 Marc André Tanner
+(abduco) and (c) 2026 Jaime Hernandez (Attach).

@@ -1,0 +1,187 @@
+.Dd December 19, 2026
+.Dt ATTACH 1
+.Os attach VERSION
+.
+.Sh NAME
+.Nm attach
+.Nd keep terminal programs running after you disconnect
+.
+.Sh SYNOPSIS
+.Nm
+.
+.Nm
+.Cm name
+.Op Cm command Op args ...
+.
+.Nm
+.Fl v
+.
+.Sh DESCRIPTION
+.
+.Nm
+disassociates a given application from its controlling
+terminal, thereby providing roughly the same session attach/detach support as
+.Xr screen 1 ,
+.Xr tmux 1 ,
+or
+.Xr dtach 1 .
+.Pp
+A session comprises of an
+.Nm
+server process which spawns a user
+command in its own pseudo terminal
+.Pq see Xr pty 7 .
+Each session is given a name represented by a unix domain socket
+.Pq see Xr unix 7
+stored in the local file system.
+.Nm
+clients can connect to it and their standard input output streams
+are relayed to the command supervised by the server.
+.Pp
+.Nm
+relays the raw I/O byte stream without emulating a terminal.
+To restore the screen when a client attaches, the server keeps the most
+recent output of the session
+.Pq 1 MiB by default, see Dv REPLAY_BUFFER_SIZE in Pa attach.c
+and replays it, preceded by the terminal modes
+.Pq bracketed paste, mouse reporting, keyboard protocols, alternate screen
+which were set by output no longer kept.
+Terminal queries are left out of the replay.
+The replay also fills the scrollback of the client's terminal.
+As the output is not reformatted, it may wrap differently if the
+terminal size changed in the meantime.
+If the size did not change, the session's pty is briefly made one row
+smaller so that the application redraws.
+.Pp
+Pressing
+.Aq Ctrl+\e
+detaches the client.
+The key is also recognised in the forms terminals send while an application
+has enabled the kitty keyboard protocol or xterm's modifyOtherKeys, but not
+inside pasted text.
+When a client detaches or the session ends, the client resets the terminal
+modes the application may have enabled.
+.Pp
+Several clients can be attached to a session at once; the one which
+attached last controls the window size.
+.
+.Ss USAGE
+.
+Given a session
+.Ic name ,
+.Nm
+attaches to that session, or creates it and attaches if there is none.
+The session runs
+.Ic command ,
+which is only used when the session is created.
+A
+.Ic name
+may not contain a slash
+.Pq / ;
+one starting with a dash
+.Pq -
+must follow
+.Fl - .
+.Pp
+Attaching to a session whose command has ended prints its exit status, and
+the session is removed.
+.Pp
+If no arguments are given, all currently active sessions are
+listed sorted by their respective creation date.
+Lines starting with an asterisk
+.Pq *
+indicate that at least one client is currently connected.
+A plus sign
+.Pq +
+signals that the command terminated while no client was connected.
+The next column shows the PID of the server process, followed by the session
+.Ic name .
+.
+.Bl -tag -width indent
+.It Fl v
+Print version information and exit.
+.El
+.
+.Sh SIGNALS
+.
+.Bl -tag -width indent
+.It Dv SIGWINCH
+Whenever the primary client resizes its terminal the server process will deliver a
+.Ev SIGWINCH
+signal to the supervised process.
+.It Dv SIGUSR1
+If for some reason the unix domain socket representing a session is deleted, sending
+.Ev SIGUSR1
+to the server process will recreate it.
+.It Dv SIGTERM
+Detaches a client.
+.El
+.
+.Sh ENVIRONMENT
+.
+.Bl -tag -width indent
+.It Ev ATTACH_CMD
+If
+.Ic command
+is not specified, the environment variable
+.Ev $ATTACH_CMD
+is run with
+.Pa /bin/sh .
+If it is not set either, the user's
+.Ev $SHELL
+is started, or
+.Pa /bin/sh
+without one.
+.It Ev ATTACH_SESSION
+The current session name available to the supervised command.
+.It Ev ATTACH_SOCKET
+The absolute path of the session socket available to the supervised command.
+.El
+.Pp
+See the
+.Sx FILES
+section for environment variables used in determining the location
+of unix domain sockets representing sessions.
+.Sh FILES
+.
+All session related information is stored in the following directories (first
+to succeed is used):
+.Bl -bullet
+.It
+.Ev $ATTACH_SOCKET_DIR/attach/$USER
+.It
+.Ev $HOME/.attach
+.It
+.Ev $TMPDIR/attach/$USER
+.It
+.Ev /tmp/attach/$USER
+.El
+.
+.
+.Sh EXAMPLES
+.
+Start a new session running your shell with
+.Pp
+.Dl $ attach my-session
+.Pp
+do some work, then detach by pressing
+.Aq Ctrl+\e ,
+list existing session by running
+.Nm
+without any arguments and later reattach with
+.Pp
+.Dl $ attach my-session
+.Pp
+Alternatively, we can also explicitly specify the command to run.
+.Pp
+.Dl $ attach my-session /bin/sh
+.
+.Sh SEE ALSO
+.Xr dtach 1 ,
+.Xr tmux 1 ,
+.Xr screen 1
+.
+.Sh AUTHORS
+.Nm
+is a fork of abduco, which is written by
+.An Marc André Tanner Aq mat at brain-dump.org
