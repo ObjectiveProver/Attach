@@ -149,7 +149,8 @@ your sessions, across several machines:
   old-box                                                  ssh failed
 
  → my-server:work
- enter attach · tab edit · ctrl+r refresh · esc shell
+ ──────────────────────────────────────────────────────────────────
+ Enter Attach or create session · Tab Edit · Ctrl+R Refresh · Esc Skip
 ```
 
 Sessions are listed under their host, most recently used first, with

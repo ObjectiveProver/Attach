@@ -29,6 +29,7 @@ var (
 	stExited   = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 	stFailed   = lipgloss.NewStyle().Foreground(lipgloss.Red)
 	stDim      = lipgloss.NewStyle().Faint(true)
+	stKey      = lipgloss.NewStyle().Bold(true)
 	stWarn     = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 )
 
@@ -307,8 +308,8 @@ func (m *model) moveBy(n int) {
 }
 
 func (m model) listHeight() int {
-	// prompt, rule, blank line, hint and help take five lines
-	return max(1, m.height-5)
+	// prompt, rule, blank line, hint, rule and help take six lines
+	return max(1, m.height-6)
 }
 
 func (m *model) scrollToCursor() {
@@ -570,13 +571,32 @@ func (m model) View() tea.View {
 	b.WriteString("\n")
 	b.WriteString(truncate(m.hint(), w))
 	b.WriteString("\n")
-	b.WriteString(truncate(stDim.Render(" enter attach · tab edit · ctrl+r refresh · esc shell"), w))
+	b.WriteString(stDim.Render(" " + strings.Repeat("─", max(0, w-2))))
+	b.WriteString("\n")
+	b.WriteString(truncate(keyHelp(), w))
 
 	v := tea.NewView(b.String())
 	v.AltScreen = true
 	// set again when a session returns, so its title doesn't stay
 	v.WindowTitle = pickerTitle
 	return v
+}
+
+// keyHelp is the line of keys at the bottom: keys bold, what they do
+// dimmed. Bold and faint cancel out in many terminals, so the keys
+// aren't dimmed.
+func keyHelp() string {
+	keys := [][2]string{
+		{"Enter", "Attach or create session"},
+		{"Tab", "Edit"},
+		{"Ctrl+R", "Refresh"},
+		{"Esc", "Skip"},
+	}
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = stKey.Render(k[0]) + stDim.Render(" "+k[1])
+	}
+	return " " + strings.Join(parts, stDim.Render(" · "))
 }
 
 // hint says what Enter does, or why it can't.
