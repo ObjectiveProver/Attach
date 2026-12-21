@@ -68,7 +68,7 @@ ${BIN}: *.c
 		${LDFLAGS_STATIC} ${LDFLAGS_STD} -o $@
 	${STRIP} $@
 
-static: ${BIN}
+static build: ${BIN}
 
 picker: ${PICKER_BINS}
 
@@ -176,4 +176,4 @@ uninstall:
 	@echo removing zsh completion file from ${DESTDIR}${SHAREDIR}/zsh/site-functions
 	@rm -f ${DESTDIR}${SHAREDIR}/zsh/site-functions/_attach
 
-.PHONY: all static picker clean debug test test-picker dist checkdest install installdirs uninstall
+.PHONY: all static build picker clean debug test test-picker dist checkdest install installdirs uninstall
