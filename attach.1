@@ -62,6 +62,8 @@ inside pasted text.
 When a client detaches or the session ends, the client resets the terminal
 modes the application may have enabled, and restores the window title from
 before it attached, in terminals that keep a title stack.
+A client resets the same modes when it attaches, as a client which lost its
+connection could not.
 .Pp
 Several clients can be attached to a session at once; the one which
 attached last controls the window size.

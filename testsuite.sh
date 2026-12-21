@@ -20,17 +20,25 @@ detach() {
 	printf ""
 }
 
-# the client pushes the title (TERMINAL_SETUP in client.c), then the server
-# clears the screen before replaying the session's recorded output
+# terminal modes reset by the client, see TERMINAL_RESET_MODES in client.c
+expected_attach_reset_modes() {
+	printf '\0337\033[r\0338\033[<99u\033[=0;1u\033[>4;0m\033[?1l\033>'
+	printf '\033[?9l\033[?1000l\033[?1002l\033[?1003l\033[?1005l\033[?1006l\033[?1015l\033[?1016l'
+	printf '\033[?1004l\033[?2004l\033[?2026l\033[?2031l\033[?2048l\033[?7h\033[?25h\033[0 q\033[0m'
+}
+
+# the client pushes the title and resets the terminal, alternate screen
+# included (TERMINAL_SETUP in client.c), then the server clears the screen
+# before replaying the session's recorded output
 expected_attach_prolog() {
-	printf '\033[22;0t\033[H\033[2J'
+	printf '\033[22;0t\033[?1049h\033[<99u\033[=0;1u\033[?1049l'
+	expected_attach_reset_modes
+	printf '\033[H\033[2J'
 }
 
 # terminal state reset by the client when it exits, see TERMINAL_RESET in client.c
 expected_attach_reset() {
-	printf '\0337\033[r\0338\033[<99u\033[=0;1u\033[>4;0m\033[?1l\033>'
-	printf '\033[?9l\033[?1000l\033[?1002l\033[?1003l\033[?1005l\033[?1006l\033[?1015l\033[?1016l'
-	printf '\033[?1004l\033[?2004l\033[?2026l\033[?2031l\033[?2048l\033[?7h\033[?25h\033[0 q\033[0m'
+	expected_attach_reset_modes
 	printf '\033[23;0t\n'
 }
 

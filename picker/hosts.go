@@ -165,9 +165,32 @@ func openCommand(t target, shell string) *exec.Cmd {
 		"attach -- '"+t.Name+"' \"$SHELL\" -l")
 }
 
+// sessionEndReset puts the terminal back in its initial state when a
+// session command returns, as attach does (TERMINAL_SETUP in client.c):
+// kitty keyboard flags on both screens, the cursor saved and restored
+// with the main screen, then the modes a program may have set.
+const sessionEndReset = "\x1b[?1049h\x1b[<99u\x1b[=0;1u\x1b[?1049l" +
+	"\x1b7\x1b[r\x1b8" + // scroll region
+	"\x1b[<99u\x1b[=0;1u" + // kitty keyboard protocol
+	"\x1b[>4;0m" + // xterm modifyOtherKeys
+	"\x1b[?1l\x1b>" + // cursor and keypad keys
+	"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l" + // mouse reporting
+	"\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l" +
+	"\x1b[?1004l" + // focus events
+	"\x1b[?2004l" + // bracketed paste
+	"\x1b[?2026l" + // synchronized output
+	"\x1b[?2031l\x1b[?2048l" + // colour scheme and resize reports
+	"\x1b[?7h\x1b[?25h\x1b[0 q\x1b[0m" // wrapping, cursor, attributes
+
 // titled runs a session command after setting the terminal title, so
 // the tab names the session rather than staying blank. (Bubble Tea
 // clears the picker's title when it hands over the terminal.)
+//
+// When the command returns, the terminal is reset: attach does that when
+// it detaches, but not when the connection was lost (the laptop slept,
+// the network dropped), and the session's modes would stay on, below
+// what Bubble Tea sets and undoes for the picker: mouse reports and
+// Ctrl+C as escape sequences in the next session or the shell left for.
 type titled struct {
 	*exec.Cmd
 	title string
@@ -184,6 +207,7 @@ func (c titled) Run() error {
 		return strings.HasPrefix(kv, ansi.ProgramResumeTokenEnv+"=")
 	})
 	io.WriteString(c.Stdout, ansi.SetWindowTitle(c.title))
+	defer io.WriteString(c.Stdout, sessionEndReset)
 	return c.Cmd.Run()
 }
 

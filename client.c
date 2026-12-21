@@ -21,12 +21,6 @@ static bool client_recv_packet(Packet *pkt) {
 	return false;
 }
 
-/* The window and icon titles are pushed onto the terminal's title stack on
- * attach and popped on detach, so the title the application set does not
- * stay. Terminals without a title stack ignore both. */
-#define TERMINAL_SETUP \
-	"\033[22;0t"                     /* push window and icon title */
-
 /* Undo what the application may have changed in the terminal, so the shell
  * the client returns to is not left with e.g. the kitty keyboard protocol or
  * mouse reporting enabled. Kitty keyboard flags are kept per screen, so they
@@ -36,7 +30,7 @@ static bool client_recv_packet(Packet *pkt) {
 #define TERMINAL_RESET_ALT_SCREEN \
 	"\033[<99u\033[=0;1u"            /* kitty keyboard protocol */ \
 	"\033[?1049l"                    /* alternate screen */
-#define TERMINAL_RESET \
+#define TERMINAL_RESET_MODES \
 	"\0337\033[r\0338"               /* scroll region */ \
 	"\033[<99u\033[=0;1u"            /* kitty keyboard protocol */ \
 	"\033[>4;0m"                     /* xterm modifyOtherKeys */ \
@@ -47,8 +41,30 @@ static bool client_recv_packet(Packet *pkt) {
 	"\033[?2004l"                    /* bracketed paste */ \
 	"\033[?2026l"                    /* synchronized output */ \
 	"\033[?2031l\033[?2048l"         /* colour scheme and resize reports */ \
-	"\033[?7h\033[?25h\033[0 q\033[0m" /* wrapping, cursor, attributes */ \
+	"\033[?7h\033[?25h\033[0 q\033[0m" /* wrapping, cursor, attributes */
+#define TERMINAL_RESET \
+	TERMINAL_RESET_MODES \
 	"\033[23;0t"                     /* pop window and icon title */
+
+/* The window and icon titles are pushed onto the terminal's title stack on
+ * attach and popped on detach, so the title the application set does not
+ * stay. Terminals without a title stack ignore both.
+ *
+ * The replay assumes a terminal in its initial state, but a client which
+ * lost its connection (the laptop went to sleep, the network dropped) never
+ * reset it: the terminal still has the modes of the session it showed, such
+ * as mouse reporting, modifyOtherKeys or kitty keyboard flags, and the shell
+ * or program now attached would get mouse reports or Ctrl+C as escape
+ * sequences. So the same reset is done on attach. Stale kitty keyboard flags
+ * may also wait on the alternate screen, where only the next program that
+ * enters it would get them, so that screen is entered to reset them. This
+ * is done whichever screen is in use, so the cursor is saved and restored
+ * with the main screen. The replay clears the screen afterwards. */
+#define TERMINAL_SETUP \
+	"\033[22;0t"                     /* push window and icon title */ \
+	"\033[?1049h\033[<99u\033[=0;1u" /* alternate screen keyboard */ \
+	"\033[?1049l"                    /* back to the main screen */ \
+	TERMINAL_RESET_MODES
 
 /* how long to wait for the terminal to answer when the client exits */
 #define TERMINAL_DRAIN_TIMEOUT_MS 1000

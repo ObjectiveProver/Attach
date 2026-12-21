@@ -186,7 +186,8 @@ func TestRows(t *testing.T) {
 }
 
 // The picker titles the tab, and a session opened from it starts with
-// its own title, so a detached session's title doesn't stay.
+// its own title, so a detached session's title doesn't stay. The
+// terminal is reset when the session command returns.
 func TestTitles(t *testing.T) {
 	if v := testModel("").View(); v.WindowTitle != pickerTitle {
 		t.Errorf("picker title %q", v.WindowTitle)
@@ -197,7 +198,7 @@ func TestTitles(t *testing.T) {
 	if err := c.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "\x1b]2;vm:work\x07" {
+	if out.String() != "\x1b]2;vm:work\x07"+sessionEndReset {
 		t.Errorf("session title %q", out.String())
 	}
 }

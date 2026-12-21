@@ -33,7 +33,9 @@ Tanner, with these changes:
 - **Your terminal is left clean on detach.** Modes the program enabled are
   switched off again, so the shell you return to doesn't receive garbled
   keys, and the window title from before attaching comes back (in
-  terminals with a title stack, such as xterm).
+  terminals with a title stack, such as xterm). The same reset is done on
+  attach, for a terminal whose last client lost its connection and never
+  got to do it.
 - **It starts your shell** when no command is given.
 - **One static binary** that runs on any x86-64 Linux, nothing to install
   with it.
