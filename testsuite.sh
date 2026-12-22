@@ -328,8 +328,8 @@ run_test_split_paste() {
 
 run_test_split_paste "split-paste"
 
-# the bell, notifications and the clipboard are left out of the replay, short or
-# long; other strings (here a title) and the bell which ends them are not
+# queries, the bell, notifications and the clipboard are left out of the replay,
+# short or long; other strings (here a title) and the bell which ends them are not
 cat > events.sh <<-'EOT'
 	#!/bin/sh
 	long() { head -c 2000 /dev/zero | tr '\0' A; }
@@ -338,6 +338,7 @@ cat > events.sh <<-'EOT'
 	printf 'c'; all '\033]9;note\033\\'; printf 'd\033]2;t\a'
 	printf 'e'; all '\033]777;notify;x\a'; printf 'f\n'
 	[ "$1" = all ] && { printf '\033]52;c;'; long; printf '\a'; }
+	[ "$1" = all ] && { printf '\033]4'; for i in $(seq 0 255); do printf ";$i;?"; done; printf '\a\033[\a6n'; }
 	printf 'g\033]2;'; long; printf '\ah\n'
 EOT
 chmod +x events.sh

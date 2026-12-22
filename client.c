@@ -290,11 +290,17 @@ static bool client_modifiers_match(unsigned int field, unsigned int mods) {
 	return ((field - 1) & ~(64u|128u)) == mods;
 }
 
-static bool client_in_paste;
+/* The start of a sequence is kept until the next read. Those as long as this
+ * are not looked at, to treat them the same whether split or not; all keys
+ * are shorter. */
+#define CLIENT_SPLIT_MAX 64
 
-/* longest start of a sequence kept until the next read, all those looked for
- * are shorter */
-#define CLIENT_SPLIT_MAX 32
+/* what to remember of the input from one read to the next */
+static struct {
+	bool in_paste;
+	size_t kept; /* bytes of joined which are the start of a sequence */
+	char joined[CLIENT_SPLIT_MAX + sizeof(((Packet *)0)->u.msg)];
+} client_input;
 
 /* Returns the offset of the detach key in buf or -1. Besides the plain byte
  * the key is recognised in the forms terminals send while an application
@@ -323,11 +329,13 @@ static ssize_t client_scan_input(const char *buf, size_t len, size_t *split) {
 			char prefix, final;
 			size_t seqlen = client_parse_csi(buf + i, len - i, p, &n, &prefix, &final);
 			if (seqlen) {
-				if (!prefix && final == '~' && n == 1 && p[0][0] == 200) {
-					client_in_paste = true;
+				if (seqlen >= CLIENT_SPLIT_MAX) {
+					/* no key, see above */
+				} else if (!prefix && final == '~' && n == 1 && p[0][0] == 200) {
+					client_input.in_paste = true;
 				} else if (!prefix && final == '~' && n == 1 && p[0][0] == 201) {
-					client_in_paste = false;
-				} else if (!client_in_paste && !prefix) {
+					client_input.in_paste = false;
+				} else if (!client_input.in_paste && !prefix) {
 					/* kitty: key code, modifiers with optional event type
 					 * (1 press, 2 repeat, 3 release) and optional text */
 					if (final == 'u' && n >= 1 && p[0][0] == code &&
@@ -343,7 +351,7 @@ static ssize_t client_scan_input(const char *buf, size_t len, size_t *split) {
 				continue;
 			}
 		}
-		if (!client_in_paste && (unsigned char)buf[i] == key)
+		if (!client_input.in_paste && (unsigned char)buf[i] == key)
 			return i;
 	}
 	return -1;
@@ -354,15 +362,13 @@ static ssize_t client_scan_input(const char *buf, size_t len, size_t *split) {
  * key look like pasted text from then on. The start is sent on at once, as
  * it may as well be a lone Escape key, and looked at again with the rest. */
 static ssize_t client_find_detach_key(const char *buf, size_t len) {
-	static char joined[CLIENT_SPLIT_MAX + sizeof(((Packet *)0)->u.msg)];
-	static size_t kept;
-	size_t split;
+	char *joined = client_input.joined;
+	size_t before = client_input.kept, split;
 
-	memcpy(joined + kept, buf, len);
-	ssize_t key = client_scan_input(joined, kept + len, &split);
-	size_t before = kept;
-	kept = kept + len - split;
-	memmove(joined, joined + split, kept);
+	memcpy(joined + before, buf, len);
+	ssize_t key = client_scan_input(joined, before + len, &split);
+	client_input.kept = before + len - split;
+	memmove(joined, joined + split, client_input.kept);
 	if (key == -1)
 		return -1;
 	return key > before ? key - before : 0;

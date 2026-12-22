@@ -194,10 +194,12 @@ static void server_send_replay(Client *c) {
 
 	len = snprintf(buf, sizeof buf, "\033[H\033[2J");
 	len += modes_restore_sequence(&r->modes, buf + len, sizeof(buf) - len);
+	/* the record starts inside of a string which is longer than it */
+	len += vt_pending(&r->out, false, buf + len, sizeof(buf) - len);
 	server_send_data(c, MSG_REPLAY, buf, len);
 	if (r->buf)
 		server_send_data(c, MSG_REPLAY, r->buf + r->start, r->end - r->start);
-	len = vt_pending(&r->in, buf, sizeof buf);
+	len = vt_pending(&r->in, true, buf, sizeof buf);
 	server_send_data(c, MSG_REPLAY, buf, len);
 }
 

@@ -24,12 +24,22 @@
  */
 
 #define VT_ESC '\033'
+#define VT_CAN '\030'
+#define VT_SUB '\032'
 #define VT_SEQ_MAX 512
+/* start of an OSC no terminal knows, which hides text up to the next ESC \ or
+ * bell */
+#define VT_UNKNOWN_STRING "\033]99999;"
 #define KITTY_STACK_MAX 16
+#define KITTY_FLAGS_MAX 0xffff /* only 5 bits are in use */
 /* how far past the minimum the front of the buffer may be discarded
  * looking for a line boundary to start the replay at */
+#ifndef REPLAY_ALIGN_MAX
 #define REPLAY_ALIGN_MAX (64 * 1024)
+#endif
+#ifndef REPLAY_MIN_SIZE
 #define REPLAY_MIN_SIZE (64 * 1024)
+#endif
 
 typedef struct {
 	enum {
@@ -43,7 +53,7 @@ typedef struct {
 	} state;
 	char seq[VT_SEQ_MAX];
 	size_t len;
-	bool drop;            /* the overlong string is a vt_is_event, left out */
+	bool drop;            /* the overlong sequence is left out */
 } VtScanner;
 
 typedef struct {
@@ -90,6 +100,7 @@ typedef struct {
 } Replay;
 
 static bool vt_is_event(const char *s, size_t len);
+static bool vt_is_query(const char *s, size_t len);
 
 static void vt_text(VtSink *sink, const char *buf, size_t len) {
 	if (len > 0)
@@ -99,10 +110,11 @@ static void vt_text(VtSink *sink, const char *buf, size_t len) {
 static void vt_begin(VtScanner *s) {
 	s->seq[0] = VT_ESC;
 	s->len = 1;
+	s->drop = false;
 	s->state = VT_ESCAPE;
 }
 
-/* pass an interrupted or unrecognised sequence on as plain text */
+/* pass an unrecognised sequence on as plain text */
 static void vt_abort(VtScanner *s, VtSink *sink) {
 	vt_text(sink, s->seq, s->len);
 	s->len = 0;
@@ -115,6 +127,17 @@ static void vt_complete(VtScanner *s, VtSink *sink) {
 	s->state = VT_GROUND;
 }
 
+/* A string ends with any ESC, not only that of its terminator. It is passed on
+ * with one, as what follows may be left out: the text after that would become
+ * part of the string. */
+static void vt_complete_string(VtScanner *s, VtSink *sink) {
+	s->seq[s->len++] = VT_ESC;
+	s->seq[s->len++] = '\\';
+	vt_complete(s, sink);
+}
+
+/* Follows the state machine of terminals (vt100.net/emu/dec_ansi_parser), as
+ * a sequence seen differently would escape the rules of what is recorded. */
 static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 	const char *end = buf + len;
 	while (buf < end) {
@@ -157,15 +180,25 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 		case VT_ESCAPE:
 		case VT_CSI:
 			if (c == VT_ESC) {
-				vt_abort(s, sink);
+				/* cancels the sequence, which had no effect */
 				vt_begin(s);
 				break;
 			}
-			if (u < 0x20 || u >= 0x7f) {
-				/* controls are executed by the terminal even
-				 * inside a sequence, pass both on unparsed */
-				vt_abort(s, sink);
+			if ((u < 0x20 && c != VT_CAN && c != VT_SUB) || u == 0x7f) {
+				/* executed at once, the sequence goes on */
 				vt_text(sink, buf - 1, 1);
+				break;
+			}
+			if (u < 0x20 || u >= 0x80) {
+				if (!s->drop)
+					vt_abort(s, sink);
+				s->state = VT_GROUND;
+				vt_text(sink, buf - 1, 1);
+				break;
+			}
+			if (s->drop) {
+				if (u >= 0x40)
+					s->state = VT_GROUND;
 				break;
 			}
 			s->seq[s->len++] = c;
@@ -180,8 +213,9 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 			} else if (u >= 0x40) {
 				vt_complete(s, sink);
 			}
+			/* longer than anything of use, but may be a query */
 			if (s->len == VT_SEQ_MAX)
-				vt_abort(s, sink);
+				s->drop = true;
 			break;
 		case VT_STR:
 			if (c == '\a') {
@@ -193,7 +227,8 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 				s->seq[s->len++] = c;
 				/* keep room for a terminating ESC \ */
 				if (s->len >= VT_SEQ_MAX - 2) {
-					s->drop = vt_is_event(s->seq, s->len);
+					/* a query for many colours may be this long */
+					s->drop = vt_is_event(s->seq, s->len) || vt_is_query(s->seq, s->len);
 					if (!s->drop)
 						vt_text(sink, s->seq, s->len);
 					s->len = 0;
@@ -203,20 +238,17 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 			break;
 		case VT_STR_ESC:
 			if (c == '\\') {
-				s->seq[s->len++] = VT_ESC;
-				s->seq[s->len++] = c;
-				vt_complete(s, sink);
+				vt_complete_string(s, sink);
 			} else {
-				/* ESC cancels the string and starts a new sequence */
-				vt_abort(s, sink);
+				vt_complete_string(s, sink);
 				vt_begin(s);
 				buf--;
 			}
 			break;
 		case VT_PASS_ESC:
+			if (!s->drop)
+				vt_text(sink, "\033\\", 2);
 			if (c == '\\') {
-				if (!s->drop)
-					vt_text(sink, "\033\\", 2);
 				s->state = VT_GROUND;
 			} else {
 				vt_begin(s);
@@ -229,13 +261,14 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 	}
 }
 
-/* Bytes of a sequence still being scanned, as they arrived. In place of the
- * start of a string left out, which is not known any more, goes that of an
- * OSC no terminal knows, for the rest not to be shown as text. */
-static size_t vt_pending(const VtScanner *s, char *buf, size_t size) {
+/* Bytes of a sequence still being scanned, as they arrived. The start of an
+ * overlong string is not known any more. If a terminal was not sent it either
+ * (sent is false, or the string is left out) it gets that of an
+ * unknown one, for the rest not to be shown as text. */
+static size_t vt_pending(const VtScanner *s, bool sent, char *buf, size_t size) {
 	size_t len = 0;
-	if ((s->state == VT_PASS || s->state == VT_PASS_ESC) && s->drop)
-		len = snprintf(buf, size, "\033]99999;");
+	if ((s->state == VT_PASS || s->state == VT_PASS_ESC) && (s->drop || !sent))
+		len = snprintf(buf, size, VT_UNKNOWN_STRING);
 	if (s->state == VT_PASS_ESC) {
 		buf[len++] = VT_ESC;
 	} else if (s->state != VT_GROUND && s->state != VT_PASS && s->len + 1 <= size) {
@@ -445,15 +478,15 @@ static void modes_seq(void *data, const char *s, size_t len) {
 			m->modify_other_keys = 0;
 	} else if (final == 'u' && prefix) { /* kitty keyboard protocol */
 		KittyKeyboard *k = &m->kitty[m->alt_screen];
+		unsigned int flags = n ? p[0] & KITTY_FLAGS_MAX : 0;
 		switch (prefix) {
 		case '>':
-			kitty_push(k, n ? p[0] : 0);
+			kitty_push(k, flags);
 			break;
 		case '<':
 			kitty_pop(k, n && p[0] ? p[0] : 1);
 			break;
-		case '=': {
-			unsigned int flags = n ? p[0] : 0;
+		case '=':
 			switch (n > 1 && p[1] ? p[1] : 1) {
 			case 1:
 				k->flags[k->idx] = flags;
@@ -466,7 +499,6 @@ static void modes_seq(void *data, const char *s, size_t len) {
 				break;
 			}
 			break;
-		}
 		}
 	}
 }
@@ -499,6 +531,12 @@ static size_t modes_restore_sequence(const TermModes *m, char *buf, size_t size)
 		APPEND("\033=");
 	if (m->cursor_style >= 0)
 		APPEND("\033[%d q", m->cursor_style);
+	/* flags left on the alternate screen are back when it is next entered */
+	if (!m->alt_screen && (m->kitty[1].idx || m->kitty[1].flags[0])) {
+		APPEND("\033[?1049h");
+		len += kitty_restore_sequence(&m->kitty[1], buf + len, size - len);
+		APPEND("\033[?1049l");
+	}
 	len += kitty_restore_sequence(&m->kitty[0], buf + len, size - len);
 	if (m->alt_screen) {
 		APPEND("\033[?1049h");
@@ -562,11 +600,11 @@ static void replay_record(void *data, const char *buf, size_t len) {
 	}
 }
 
-/* text without the bell; outside of plain text the same byte ends a string */
+/* text without the bell; in an overlong string the same byte is its end */
 static void replay_record_text(void *data, const char *buf, size_t len) {
 	Replay *r = data;
 	const char *bel;
-	while (r->in.state == VT_GROUND && (bel = memchr(buf, '\a', len))) {
+	while (r->in.state != VT_PASS && (bel = memchr(buf, '\a', len))) {
 		replay_record(r, buf, bel - buf);
 		len -= bel + 1 - buf;
 		buf = bel + 1;
