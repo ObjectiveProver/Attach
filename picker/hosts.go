@@ -23,12 +23,21 @@ type session struct {
 	Started  string // creation time on its host, "2026-12-19 18:01:32"
 }
 
+// command returns a command that ends with ctx. Its output is then waited
+// for only shortly: ssh may leave a process behind that keeps it open, such
+// as the connection to a jump host or a shared one (ControlPersist).
+func command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	c := exec.CommandContext(ctx, name, args...)
+	c.WaitDelay = 500 * time.Millisecond
+	return c
+}
+
 // listCommand returns the command that lists host's sessions.
 func listCommand(ctx context.Context, host string) *exec.Cmd {
 	if host == "local" {
-		return exec.CommandContext(ctx, "attach")
+		return command(ctx, "attach")
 	}
-	return exec.CommandContext(ctx, "ssh", "-n", "-o", "ConnectTimeout=3",
+	return command(ctx, "ssh", "-n", "-o", "ConnectTimeout=3",
 		"-o", "BatchMode=yes", "--", host, "attach")
 }
 
@@ -122,7 +131,7 @@ func (c hostCheck) isHost(q string) bool {
 func sshHostname(dest string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ssh", "-G", "--", dest).Output()
+	out, err := command(ctx, "ssh", "-G", "--", dest).Output()
 	if err != nil {
 		return ""
 	}
@@ -147,11 +156,11 @@ func resolves(name string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if p, err := exec.LookPath("getent"); err == nil {
-		return exec.CommandContext(ctx, p, "hosts", "--", name).Run() == nil
+		return command(ctx, p, "hosts", "--", name).Run() == nil
 	}
 	if p, err := exec.LookPath("dscacheutil"); err == nil {
 		// exits 0 either way, and prints nothing for unknown names
-		out, _ := exec.CommandContext(ctx, p, "-q", "host", "-a", "name", name).Output()
+		out, _ := command(ctx, p, "-q", "host", "-a", "name", name).Output()
 		return len(strings.TrimSpace(string(out))) > 0
 	}
 	return false

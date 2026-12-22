@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -287,6 +288,23 @@ func TestPaste(t *testing.T) {
 	m = tm.(model)
 	if tg, err, _ := m.target(false); err != nil || tg.String() != "box:new" {
 		t.Errorf("query %q opens %v %v", m.query(), tg, err)
+	}
+}
+
+// A process ssh leaves behind with its output open doesn't hold up the list.
+func TestListLeftover(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\nsleep 5 &\necho 'Active sessions (on host vm)'\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	start := time.Now()
+	if _, err := listHost("vm"); err != nil {
+		t.Error(err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("took %v", d)
 	}
 }
 
