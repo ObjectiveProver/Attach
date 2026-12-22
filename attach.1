@@ -65,6 +65,12 @@ before it attached, in terminals that keep a title stack.
 A client resets the same modes when it attaches, as a client which lost its
 connection could not.
 .Pp
+Attaching to a session from inside itself is refused, as it would show its
+own output without end.
+Unset
+.Ev ATTACH_SOCKET
+to do it anyway.
+.Pp
 Several clients can be attached to a session at once; the one which
 attached last controls the window size.
 .

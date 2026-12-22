@@ -193,6 +193,28 @@ rm ./exit-status.sh
 # the sequence leaves the 1 MiB replay buffer, the server
 run_test_attached "huge-parameter" "printf '\\033[<3294967296u\\033[=1u'; awk 'BEGIN {for(i=1;i<=300000;i++) print i}'"
 
+# $1 => session-name, $2 => shell command, $3 => what its output must contain
+# For commands whose output is not known exactly. The command must end.
+# timeout stays in the foreground, else the terminal stops the client.
+run_test_output() {
+	check_environment || return 1;
+
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo -n "Running test output: $1 "
+	if timeout --foreground 20 $ATTACH "$1" sh -c "$2" > "$1.out" 2>&1 < /dev/tty && grep -qF "$3" "$1.out"; then
+		rm "$1.out"
+		TESTS_OK=$((TESTS_OK + 1))
+		echo "OK"
+		return 0
+	else
+		echo "FAIL"
+		return 1
+	fi
+}
+
+# attaching to a session from inside itself would loop
+run_test_output "self-attach" "$ATTACH self-attach; echo status \$?" "status 1"
+
 cat > long-running.sh <<-EOT
 	#!/bin/sh
 	echo Start

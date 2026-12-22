@@ -105,7 +105,8 @@ everything again.
 Without a command a session runs `$ATTACH_CMD` if it is set, else your
 `$SHELL`. To run a program directly: `attach claude claude`. The command
 is only used when the session is created. Use `attach -- name` for a name
-that starts with `-`.
+that starts with `-`. Attaching to a session from inside itself is refused,
+as it would show its own output without end.
 
 The session list looks like this:
 

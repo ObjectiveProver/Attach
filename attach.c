@@ -535,6 +535,19 @@ static bool attach_session(const char *name) {
 	return true;
 }
 
+/* whether this runs inside the session of the given name: its output would
+ * be shown in the session, which is again output to show, without end.
+ * Only the innermost session is known, so attaching to one session from
+ * another which is itself shown in the first is not noticed. */
+static bool session_is_own(const char *name) {
+	const char *env = getenv("ATTACH_SOCKET");
+	/* a copy, set_socket_name changes the variable */
+	char *own = env ? strdup(env) : NULL;
+	bool same = own && set_socket_name(&sockaddr, name) && !strcmp(own, sockaddr.sun_path);
+	free(own);
+	return same;
+}
+
 static int session_filter(const struct dirent *d) {
 	return strstr(d->d_name, server.host) != NULL;
 }
@@ -617,6 +630,11 @@ int main(int argc, char *argv[]) {
 		cmd = &argv[optind + 1];
 	else
 		cmd = default_cmd;
+
+	if (session_is_own(server.session_name)) {
+		info("already inside this session (unset $ATTACH_SOCKET to attach anyway)");
+		return EXIT_FAILURE;
+	}
 
 	if (tcgetattr(STDIN_FILENO, &orig_term) != -1) {
 		server.term = orig_term;
