@@ -109,7 +109,8 @@ run_test_attached() {
 	fi
 }
 
-# $1 => session-name, $2 => shell command to execute
+# $1 => session-name, $2 => shell command to execute, $3 => shell command whose
+# output is expected, if not the same
 run_test_detached() {
 	check_environment || return 1;
 
@@ -120,7 +121,7 @@ run_test_detached() {
 
 	TESTS_RUN=$((TESTS_RUN + 1))
 	echo -n "Running test detached: $name "
-	expected_attach_detached_output "$name" "$cmd" > "$output_expected" 2>&1
+	expected_attach_detached_output "$name" "${3:-$cmd}" > "$output_expected" 2>&1
 	sh -c "$cmd" >/dev/null 2>&1
 	local status=$?
 
@@ -326,6 +327,24 @@ run_test_split_paste() {
 }
 
 run_test_split_paste "split-paste"
+
+# the bell, notifications and the clipboard are left out of the replay, short or
+# long; other strings (here a title) and the bell which ends them are not
+cat > events.sh <<-'EOT'
+	#!/bin/sh
+	long() { head -c 2000 /dev/zero | tr '\0' A; }
+	[ "$1" = all ] && all() { printf "$1"; } || all() { :; }
+	printf 'a'; all '\a'; printf 'b'; all '\033]52;c;QQ==\a'
+	printf 'c'; all '\033]9;note\033\\'; printf 'd\033]2;t\a'
+	printf 'e'; all '\033]777;notify;x\a'; printf 'f\n'
+	[ "$1" = all ] && { printf '\033]52;c;'; long; printf '\a'; }
+	printf 'g\033]2;'; long; printf '\ah\n'
+EOT
+chmod +x events.sh
+
+run_test_detached "events" "./events.sh all" "./events.sh"
+
+rm ./events.sh
 
 cat > long-running.sh <<-EOT
 	#!/bin/sh

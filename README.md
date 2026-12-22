@@ -27,7 +27,8 @@ Tanner, with these changes:
 - **The screen comes back on reattach.** The server keeps the last 1 MiB
   of output and replays it, instead of leaving a blank screen until you
   press Ctrl+L. Terminal modes the program had set (bracketed paste, mouse,
-  keyboard protocol, alternate screen) are restored too.
+  keyboard protocol, alternate screen) are restored too. The bell,
+  notifications and clipboard changes are not repeated.
 - **Scrollback works.** Sessions use the terminal's normal screen, so you
   can scroll up through their output.
 - **Your terminal is left clean on detach.** Modes the program enabled are

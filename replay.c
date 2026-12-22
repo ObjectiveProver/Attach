@@ -17,6 +17,10 @@
  *    front of the buffer (bracketed paste, mouse reporting, kitty keyboard
  *    flags, alternate screen, ...) still apply. The modes in effect at the
  *    start of the buffer are tracked and sent before the recorded output.
+ *
+ *  - Some output does something once, when it is written: it rings the bell,
+ *    shows a desktop notification or sets the clipboard. A replay would do it
+ *    again, so this is not recorded either.
  */
 
 #define VT_ESC '\033'
@@ -39,6 +43,7 @@ typedef struct {
 	} state;
 	char seq[VT_SEQ_MAX];
 	size_t len;
+	bool drop;            /* the overlong string is a vt_is_event, left out */
 } VtScanner;
 
 typedef struct {
@@ -84,6 +89,8 @@ typedef struct {
 	TermModes modes;        /* modes in effect at buf[start] */
 } Replay;
 
+static bool vt_is_event(const char *s, size_t len);
+
 static void vt_text(VtSink *sink, const char *buf, size_t len) {
 	if (len > 0)
 		sink->text(sink->data, buf, len);
@@ -127,13 +134,15 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 			const char *p = buf;
 			while (p < end && *p != '\a' && *p != VT_ESC)
 				p++;
-			vt_text(sink, buf, p - buf);
+			if (!s->drop)
+				vt_text(sink, buf, p - buf);
 			buf = p;
 			if (p == end)
 				return;
 			buf++;
 			if (*p == '\a') {
-				vt_text(sink, p, 1);
+				if (!s->drop)
+					vt_text(sink, p, 1);
 				s->state = VT_GROUND;
 			} else {
 				s->state = VT_PASS_ESC;
@@ -184,7 +193,9 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 				s->seq[s->len++] = c;
 				/* keep room for a terminating ESC \ */
 				if (s->len >= VT_SEQ_MAX - 2) {
-					vt_text(sink, s->seq, s->len);
+					s->drop = vt_is_event(s->seq, s->len);
+					if (!s->drop)
+						vt_text(sink, s->seq, s->len);
 					s->len = 0;
 					s->state = VT_PASS;
 				}
@@ -204,7 +215,8 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 			break;
 		case VT_PASS_ESC:
 			if (c == '\\') {
-				vt_text(sink, "\033\\", 2);
+				if (!s->drop)
+					vt_text(sink, "\033\\", 2);
 				s->state = VT_GROUND;
 			} else {
 				vt_begin(s);
@@ -217,9 +229,13 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 	}
 }
 
-/* bytes of a sequence still being scanned, as they arrived */
+/* Bytes of a sequence still being scanned, as they arrived. In place of the
+ * start of a string left out, which is not known any more, goes that of an
+ * OSC no terminal knows, for the rest not to be shown as text. */
 static size_t vt_pending(const VtScanner *s, char *buf, size_t size) {
 	size_t len = 0;
+	if ((s->state == VT_PASS || s->state == VT_PASS_ESC) && s->drop)
+		len = snprintf(buf, size, "\033]99999;");
 	if (s->state == VT_PASS_ESC) {
 		buf[len++] = VT_ESC;
 	} else if (s->state != VT_GROUND && s->state != VT_PASS && s->len + 1 <= size) {
@@ -330,6 +346,27 @@ static bool vt_is_query(const char *s, size_t len) {
 		}
 		return false;
 	}
+	}
+	return false;
+}
+
+/* whether an OSC, which may not be complete, does something only once */
+static bool vt_is_event(const char *s, size_t len) {
+	static const char *events[] = {
+		"52;",   /* clipboard */
+		"9;",    /* notification (iTerm2) */
+		"99;",   /* notification (kitty) */
+		"777;",  /* notification (urxvt) */
+	};
+	if (len < 2 || s[1] != ']')
+		return false;
+	/* the progress bar uses 9 as well, but is a state */
+	if (len > 5 && !memcmp(s + 2, "9;4;", 4))
+		return false;
+	for (size_t i = 0; i < countof(events); i++) {
+		size_t n = strlen(events[i]);
+		if (len >= 2 + n && !memcmp(s + 2, events[i], n))
+			return true;
 	}
 	return false;
 }
@@ -525,8 +562,20 @@ static void replay_record(void *data, const char *buf, size_t len) {
 	}
 }
 
+/* text without the bell; outside of plain text the same byte ends a string */
+static void replay_record_text(void *data, const char *buf, size_t len) {
+	Replay *r = data;
+	const char *bel;
+	while (r->in.state == VT_GROUND && (bel = memchr(buf, '\a', len))) {
+		replay_record(r, buf, bel - buf);
+		len -= bel + 1 - buf;
+		buf = bel + 1;
+	}
+	replay_record(r, buf, len);
+}
+
 static void replay_record_seq(void *data, const char *seq, size_t len) {
-	if (!vt_is_query(seq, len))
+	if (!vt_is_query(seq, len) && !vt_is_event(seq, len))
 		replay_record(data, seq, len);
 }
 
@@ -537,6 +586,6 @@ static void replay_write(Replay *r, const char *buf, size_t len) {
 		r->max = 0;
 		return;
 	}
-	VtSink sink = { replay_record, replay_record_seq, r };
+	VtSink sink = { replay_record_text, replay_record_seq, r };
 	vt_feed(&r->in, buf, len, &sink);
 }
