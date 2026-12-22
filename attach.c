@@ -588,7 +588,8 @@ static bool create_session(const char *name, char * const argv[]) {
 }
 
 /* Returns false if there is no such session, true once detached. Exits
- * with the command's exit status if the session has ended. */
+ * with the command's exit status if the session has ended, and with
+ * EXIT_FAILURE if the connection to it was lost. */
 static bool attach_session(const char *name) {
 	if (server.socket > 0)
 		close(server.socket);
@@ -611,7 +612,8 @@ static bool attach_session(const char *name) {
 	if (status == -1) {
 		info("detached");
 	} else if (status == -EIO) {
-		info("exited due to I/O errors");
+		info("connection to the session lost");
+		exit(EXIT_FAILURE);
 	} else {
 		exit(status);
 	}

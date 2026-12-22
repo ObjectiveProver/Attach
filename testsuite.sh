@@ -276,6 +276,27 @@ run_test_large_paste() {
 
 run_test_large_paste "large-paste"
 
+# $1 => session-name, $2 => shell command, $3 => expected exit status
+run_test_status() {
+	check_environment || return 1;
+
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo -n "Running test status: $1 "
+	timeout --foreground 5 $ATTACH "$1" sh -c "$2" > /dev/null 2>&1 < /dev/tty
+	local status=$?
+	if [ $status -eq $3 ]; then
+		TESTS_OK=$((TESTS_OK + 1))
+		echo "OK"
+		return 0
+	else
+		echo "exit status $status, expected $3 FAIL"
+		return 1
+	fi
+}
+
+# a command killed by a signal does not look like a success
+run_test_status "killed" 'kill -KILL $$' 137
+
 cat > long-running.sh <<-EOT
 	#!/bin/sh
 	echo Start

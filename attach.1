@@ -97,6 +97,8 @@ must follow
 .Pp
 Attaching to a session whose command has ended shows its last output, exits
 with the command's exit status, and the session is removed.
+The status of a command killed by a signal is 128 plus the signal's number, as
+in a shell.
 .Pp
 If no arguments are given, all currently active sessions are
 listed sorted by their respective creation date.

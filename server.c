@@ -213,12 +213,11 @@ static void server_finish_resize(void) {
 
 static void server_pty_died_handler(int sig) {
 	int errsv = errno;
-	pid_t pid;
+	int status;
 
-	while ((pid = waitpid(-1, &server.exit_status, WNOHANG)) != 0) {
-		if (pid == -1)
-			break;
-		server.exit_status = WEXITSTATUS(server.exit_status);
+	while (waitpid(-1, &status, WNOHANG) > 0) {
+		/* killed by a signal: the status a shell gives it */
+		server.exit_status = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
 		server_mark_socket_exec(true, false);
 	}
 
