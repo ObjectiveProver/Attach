@@ -71,6 +71,9 @@ Unset
 .Ev ATTACH_SOCKET
 to do it anyway.
 .Pp
+A client which accepts no output for 10 seconds while there is more than the
+server queues for it, as one whose connection was lost, is disconnected.
+.Pp
 Several clients can be attached to a session at once; the one which
 attached last controls the window size.
 .

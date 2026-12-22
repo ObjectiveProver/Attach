@@ -215,6 +215,39 @@ run_test_output() {
 # attaching to a session from inside itself would loop
 run_test_output "self-attach" "$ATTACH self-attach; echo status \$?" "status 1"
 
+# $1 => session-name
+# A client which accepts no output, as one whose connection was lost, must
+# not keep the session from answering others, nor for long from going on.
+run_test_stalled_client() {
+	check_environment || return 1;
+
+	local name="$1"
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo -n "Running test stalled client: $name "
+	sleep 30 | $ATTACH "$name" sh -c "sleep 1; head -c 3000000 /dev/zero; touch $name.done; exit 7" > /dev/null 2>&1 &
+	local client=$!
+	sleep 0.5
+	kill -STOP $client
+	sleep 2
+	timeout 3 $ATTACH > "$name.out" && grep -q "$name" "$name.out"
+	local listed=$?
+	local i=0
+	while [ $i -lt 15 ] && [ ! -e "$name.done" ]; do sleep 1; i=$((i + 1)); done
+	kill -KILL $client
+	timeout --foreground 5 $ATTACH "$name" > /dev/null 2>&1 < /dev/tty
+	if [ $? -eq 7 ] && [ $listed -eq 0 ] && [ -e "$name.done" ]; then
+		rm "$name.out" "$name.done"
+		TESTS_OK=$((TESTS_OK + 1))
+		echo "OK"
+		return 0
+	else
+		echo "FAIL"
+		return 1
+	fi
+}
+
+run_test_stalled_client "stalled-client"
+
 cat > long-running.sh <<-EOT
 	#!/bin/sh
 	echo Start

@@ -1,6 +1,16 @@
 /* how long the pty stays one row smaller to make the application redraw */
 #define REDRAW_RESIZE_DELAY_MS 100
 
+/* A client may accept output more slowly than the application writes it.
+ * The rest is queued, and past CLIENT_QUEUE_MAX the pty is no longer read, so
+ * that the application waits as it does for any slow terminal. A client whose
+ * terminal is gone (the laptop went to sleep, the network dropped) accepts
+ * nothing at all, for as long as its connection takes to time out: it is
+ * disconnected after CLIENT_STALL_TIMEOUT_MS, as the session has to go on
+ * without it. */
+#define CLIENT_QUEUE_MAX (64 * 1024)
+#define CLIENT_STALL_TIMEOUT_MS 10000
+
 #define FD_SET_MAX(fd, set, maxfd) do { \
 		FD_SET(fd, set);        \
 		if (fd > maxfd)         \
@@ -16,8 +26,11 @@ static Client *client_malloc(int socket) {
 }
 
 static void client_free(Client *c) {
-	if (c && c->socket > 0)
+	if (!c)
+		return;
+	if (c->socket > 0)
 		close(c->socket);
+	queue_clear(&c->out);
 	free(c);
 }
 
@@ -89,23 +102,40 @@ static bool server_write_pty(Packet *pkt) {
 	return false;
 }
 
-static bool server_recv_packet(Client *c, Packet *pkt) {
-	if (recv_packet(c->socket, pkt)) {
-		print_packet("server-recv:", pkt);
-		return true;
+/* the next packet, valid until the next call, NULL if there is none */
+static Packet *server_recv_packet(Client *c) {
+	switch (recv_packet(c->socket, &c->in)) {
+	case PACKET_READY:
+		print_packet("server-recv:", &c->in.pkt);
+		return &c->in.pkt;
+	case PACKET_PARTIAL:
+		return NULL;
+	case PACKET_ERROR:
+		break;
 	}
 	debug("server-recv: FAILED\n");
 	c->state = STATE_DISCONNECTED;
-	return false;
+	return NULL;
 }
 
-static bool server_send_packet(Client *c, Packet *pkt) {
+static void server_flush_client(Client *c) {
+	size_t len = queue_len(&c->out);
+	if (!queue_flush(&c->out, c->socket)) {
+		debug("server-send: FAILED\n");
+		c->state = STATE_DISCONNECTED;
+	} else if (queue_len(&c->out) < len) {
+		c->progress = now_ms();
+	}
+}
+
+static void server_send_packet(Client *c, Packet *pkt) {
 	print_packet("server-send:", pkt);
-	if (send_packet(c->socket, pkt))
-		return true;
-	debug("FAILED\n");
-	c->state = STATE_DISCONNECTED;
-	return false;
+	if (queue_len(&c->out) == 0)
+		c->progress = now_ms();
+	if (queue_add(&c->out, (char *)pkt, packet_size(pkt)))
+		server_flush_client(c);
+	else
+		c->state = STATE_DISCONNECTED;
 }
 
 static void server_send_data(Client *c, uint32_t type, const char *buf, size_t len) {
@@ -156,35 +186,19 @@ static void server_resize(Client *c, Packet *pkt) {
 		ioctl(server.pty, TIOCSWINSZ, &shrunk);
 		server.resize_ws = ws;
 		server.resize_pending = true;
-		clock_gettime(CLOCK_MONOTONIC, &server.resize_due);
-		server.resize_due.tv_nsec += REDRAW_RESIZE_DELAY_MS * 1000000L;
-		if (server.resize_due.tv_nsec >= 1000000000L) {
-			server.resize_due.tv_sec++;
-			server.resize_due.tv_nsec -= 1000000000L;
-		}
+		server.resize_due = now_ms() + REDRAW_RESIZE_DELAY_MS;
 	} else {
 		ioctl(server.pty, TIOCSWINSZ, &ws);
 	}
 }
 
-/* Restores the pty size after a forced redraw once it is due. Returns the
- * select timeout until then, NULL if nothing is pending. */
-static struct timeval *server_pending_resize(struct timeval *tv) {
-	if (!server.resize_pending)
-		return NULL;
-	struct timespec now;
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	long ms = (server.resize_due.tv_sec - now.tv_sec) * 1000 +
-	          (server.resize_due.tv_nsec - now.tv_nsec) / 1000000;
-	if (ms <= 0) {
-		server.resize_pending = false;
-		ioctl(server.pty, TIOCSWINSZ, &server.resize_ws);
-		kill(-server.pid, SIGWINCH);
-		return NULL;
-	}
-	tv->tv_sec = ms / 1000;
-	tv->tv_usec = (ms % 1000) * 1000;
-	return tv;
+/* restores the pty size after a forced redraw once it is due */
+static void server_finish_resize(void) {
+	if (!server.resize_pending || now_ms() < server.resize_due)
+		return;
+	server.resize_pending = false;
+	ioctl(server.pty, TIOCSWINSZ, &server.resize_ws);
+	kill(-server.pid, SIGWINCH);
 }
 
 static void server_pty_died_handler(int sig) {
@@ -248,52 +262,105 @@ static void server_atexit_handler(void) {
 	unlink(sockaddr.sun_path);
 }
 
+/* tells the clients which got all the output how the application ended */
+static void server_send_exit_status(void) {
+	if (server.running || server.exit_status == -1)
+		return;
+	for (Client *c = server.clients; c; c = c->next) {
+		if (!c->replayed || c->exit_sent)
+			continue;
+		Packet pkt = {
+			.type = MSG_EXIT,
+			.u.i = server.exit_status,
+			.len = sizeof(pkt.u.i),
+		};
+		server_send_packet(c, &pkt);
+		c->exit_sent = true;
+	}
+}
+
+/* earliest of the time to wait and the time left until due */
+static int64_t wait_until(int64_t wait, int64_t due) {
+	int64_t left = due - now_ms();
+	if (left < 0)
+		left = 0;
+	return wait == -1 || left < wait ? left : wait;
+}
+
 static void server_mainloop(void) {
 	atexit(server_atexit_handler);
-	fd_set new_readfds, new_writefds;
-	FD_ZERO(&new_readfds);
-	FD_ZERO(&new_writefds);
-	FD_SET(server.socket, &new_readfds);
-	int new_fdmax = server.socket;
 	bool exit_packet_delivered = false;
 
-	if (server.read_pty)
-		FD_SET_MAX(server.pty, &new_readfds, new_fdmax);
+	/* signals are only handled while waiting in pselect: none is missed
+	 * between looking at what a handler changes and waiting for it, and
+	 * handlers never interrupt anything else */
+	sigset_t blocked, unblocked;
+	sigemptyset(&blocked);
+	sigaddset(&blocked, SIGCHLD);
+	sigaddset(&blocked, SIGTERM);
+	sigaddset(&blocked, SIGINT);
+	sigaddset(&blocked, SIGUSR1);
+	sigprocmask(SIG_BLOCK, &blocked, &unblocked);
 
 	while (server.clients || !exit_packet_delivered) {
-		int fdmax = new_fdmax;
-		fd_set readfds = new_readfds;
-		fd_set writefds = new_writefds;
-		FD_SET_MAX(server.socket, &readfds, fdmax);
-		struct timeval tv, *timeout = server_pending_resize(&tv);
+		fd_set readfds, writefds;
+		int fdmax = 0;
+		int64_t wait = -1; /* milliseconds, -1 without limit */
+		bool congested = false;
 
-		if (select(fdmax+1, &readfds, &writefds, NULL, timeout) == -1) {
+		server_finish_resize();
+		server_send_exit_status();
+
+		FD_ZERO(&readfds);
+		FD_ZERO(&writefds);
+		FD_SET_MAX(server.socket, &readfds, fdmax);
+		for (Client *c = server.clients; c; c = c->next) {
+			FD_SET_MAX(c->socket, &readfds, fdmax);
+			if (queue_len(&c->out) > 0)
+				FD_SET_MAX(c->socket, &writefds, fdmax);
+			if (queue_len(&c->out) > CLIENT_QUEUE_MAX) {
+				int64_t due = c->progress + CLIENT_STALL_TIMEOUT_MS;
+				congested = true;
+				if (now_ms() >= due)
+					c->state = STATE_DISCONNECTED;
+				wait = wait_until(wait, due);
+			}
+			if (c->state == STATE_DISCONNECTED)
+				wait = 0; /* removed below */
+		}
+		if (server.running && server.read_pty && !congested)
+			FD_SET_MAX(server.pty, &readfds, fdmax);
+		if (server.resize_pending)
+			wait = wait_until(wait, server.resize_due);
+
+		struct timespec ts = { .tv_sec = wait / 1000, .tv_nsec = wait % 1000 * 1000000L };
+		if (pselect(fdmax+1, &readfds, &writefds, NULL, wait == -1 ? NULL : &ts, &unblocked) == -1) {
 			if (errno == EINTR)
 				continue;
 			die("server-mainloop");
 		}
 
-		FD_ZERO(&new_readfds);
-		FD_ZERO(&new_writefds);
-		new_fdmax = server.socket;
-
 		bool pty_data = false;
-
-		Packet server_packet, client_packet;
+		Packet pty_packet;
 
 		if (FD_ISSET(server.socket, &readfds))
 			server_accept_client();
 
 		if (FD_ISSET(server.pty, &readfds))
-			pty_data = server_read_pty(&server_packet);
+			pty_data = server_read_pty(&pty_packet);
 		if (pty_data)
-			replay_write(&server.replay, server_packet.u.msg, server_packet.len);
+			replay_write(&server.replay, pty_packet.u.msg, pty_packet.len);
 
 		for (Client **prev_next = &server.clients, *c = server.clients; c;) {
-			if (FD_ISSET(c->socket, &readfds) && server_recv_packet(c, &client_packet)) {
-				switch (client_packet.type) {
+			Packet *pkt = NULL;
+			if (c->state != STATE_DISCONNECTED && FD_ISSET(c->socket, &writefds))
+				server_flush_client(c);
+			if (c->state != STATE_DISCONNECTED && FD_ISSET(c->socket, &readfds))
+				pkt = server_recv_packet(c);
+			if (pkt) {
+				switch (pkt->type) {
 				case MSG_CONTENT:
-					server_write_pty(&client_packet);
+					server_write_pty(pkt);
 					break;
 				case MSG_ATTACH:
 					c->need_redraw = true;
@@ -302,7 +369,7 @@ static void server_mainloop(void) {
 				case MSG_RESIZE:
 					c->state = STATE_ATTACHED;
 					if (c == server.clients)
-						server_resize(c, &client_packet);
+						server_resize(c, pkt);
 					c->need_redraw = false;
 					kill(-server.pid, SIGWINCH);
 					break;
@@ -334,31 +401,12 @@ static void server_mainloop(void) {
 				continue;
 			}
 
-			FD_SET_MAX(c->socket, &new_readfds, new_fdmax);
-
 			if (pty_data && c->replayed && !c->skip_output)
-				server_send_packet(c, &server_packet);
+				server_send_packet(c, &pty_packet);
 			c->skip_output = false;
-			/* the exit status follows the replay of the final output */
-			if (!server.running && c->replayed) {
-				if (server.exit_status != -1) {
-					Packet pkt = {
-						.type = MSG_EXIT,
-						.u.i = server.exit_status,
-						.len = sizeof(pkt.u.i),
-					};
-					if (!server_send_packet(c, &pkt))
-						FD_SET_MAX(c->socket, &new_writefds, new_fdmax);
-				} else {
-					FD_SET_MAX(c->socket, &new_writefds, new_fdmax);
-				}
-			}
 			prev_next = &c->next;
 			c = c->next;
 		}
-
-		if (server.running && server.read_pty)
-			FD_SET_MAX(server.pty, &new_readfds, new_fdmax);
 	}
 
 	exit(EXIT_SUCCESS);

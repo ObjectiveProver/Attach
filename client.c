@@ -11,14 +11,21 @@ static bool client_send_packet(Packet *pkt) {
 	return false;
 }
 
-static bool client_recv_packet(Packet *pkt) {
-	if (recv_packet(server.socket, pkt)) {
-		print_packet("client-recv:", pkt);
-		return true;
+/* Returns the next packet, valid until the next call, or NULL if it is not
+ * complete yet or the connection is lost, which ends the main loop. */
+static Packet *client_recv_packet(void) {
+	switch (recv_packet(server.socket, &client.in)) {
+	case PACKET_READY:
+		print_packet("client-recv:", &client.in.pkt);
+		return &client.in.pkt;
+	case PACKET_PARTIAL:
+		return NULL;
+	case PACKET_ERROR:
+		break;
 	}
 	debug("client-recv: FAILED\n");
 	server.running = false;
-	return false;
+	return NULL;
 }
 
 /* Undo what the application may have changed in the terminal, so the shell
@@ -333,22 +340,22 @@ static int client_mainloop(void) {
 		}
 
 		if (FD_ISSET(server.socket, &fds)) {
-			Packet pkt;
-			if (client_recv_packet(&pkt)) {
-				switch (pkt.type) {
+			Packet *pkt = client_recv_packet();
+			if (pkt) {
+				switch (pkt->type) {
 				case MSG_CONTENT:
 				case MSG_REPLAY:
-					write_all(STDOUT_FILENO, pkt.u.msg, pkt.len);
-					vt_feed(&client_vt, pkt.u.msg, pkt.len, &(VtSink){
+					write_all(STDOUT_FILENO, pkt->u.msg, pkt->len);
+					vt_feed(&client_vt, pkt->u.msg, pkt->len, &(VtSink){
 						.text = modes_text, .seq = modes_seq, .data = &client_modes });
 					break;
 				case MSG_RESIZE:
 					client.need_resize = true;
 					break;
 				case MSG_EXIT:
-					client_send_packet(&pkt);
+					client_send_packet(pkt);
 					close(server.socket);
-					return pkt.u.i;
+					return pkt->u.i;
 				}
 			}
 		}

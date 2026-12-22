@@ -125,6 +125,11 @@ Sessions are kept in `~/.attach` (set `ATTACH_SOCKET_DIR` to move them).
 Inside a session, `$ATTACH_SESSION` holds its name. `man attach` has the
 details.
 
+If a client takes no output at all, because its connection was lost and
+nobody noticed yet, a program that keeps writing waits for it for 10
+seconds, then the client is disconnected and the program goes on. You can
+attach from elsewhere at any time.
+
 ### Things to Fix Later
 
 - When you reattach, the replay of earlier output is added to your

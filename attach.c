@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <signal.h>
+#include <stdint.h>
 #include <libgen.h>
 #include <string.h>
 #include <limits.h>
@@ -31,6 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <pwd.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
@@ -95,9 +97,30 @@ typedef struct {
 	} u;
 } Packet;
 
+/* receives a packet, which may arrive in parts */
+typedef struct {
+	Packet pkt;
+	size_t len; /* bytes of pkt received so far */
+} PacketReader;
+
+enum PacketStatus {
+	PACKET_ERROR,   /* the connection is lost or makes no sense */
+	PACKET_PARTIAL, /* nothing more to read for now */
+	PACKET_READY,   /* pkt is complete, until the next read */
+};
+
+/* bytes waiting until a file descriptor accepts them, buf[start, end) */
+typedef struct {
+	char *buf;
+	size_t start, end, size;
+} Queue;
+
 typedef struct Client Client;
 struct Client {
 	int socket;
+	PacketReader in;
+	Queue out;
+	int64_t progress; /* when the client last accepted output, see now_ms */
 	enum {
 		STATE_CONNECTED,
 		STATE_ATTACHED,
@@ -108,6 +131,7 @@ struct Client {
 	bool replayed;    /* recorded output was sent, live output may follow */
 	bool skip_output; /* pty output of this iteration was part of the replay */
 	bool need_redraw; /* attached recently, force the application to redraw */
+	bool exit_sent;
 	Client *next;
 };
 
@@ -128,7 +152,7 @@ typedef struct {
 	Replay replay;
 	bool resize_pending;         /* second step of a forced redraw */
 	struct winsize resize_ws;
-	struct timespec resize_due;
+	int64_t resize_due;          /* see now_ms */
 } Server;
 
 static Server server = { .running = true, .exit_status = -1, .host = "@localhost" };
@@ -160,7 +184,11 @@ static ssize_t write_all(int fd, const char *buf, size_t len) {
 	while (len > 0) {
 		ssize_t res = write(fd, buf, len);
 		if (res < 0) {
-			if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+			if (errno == EAGAIN || errno == EWOULDBLOCK) {
+				poll(&(struct pollfd){ .fd = fd, .events = POLLOUT }, 1, -1);
+				continue;
+			}
+			if (errno == EINTR)
 				continue;
 			return -1;
 		}
@@ -178,9 +206,7 @@ static ssize_t read_all(int fd, char *buf, size_t len) {
 	while (len > 0) {
 		ssize_t res = read(fd, buf, len);
 		if (res < 0) {
-			if (errno == EWOULDBLOCK)
-				return ret - len;
-			if (errno == EAGAIN || errno == EINTR)
+			if (errno == EINTR)
 				continue;
 			return -1;
 		}
@@ -199,20 +225,83 @@ static bool send_packet(int socket, Packet *pkt) {
 	return write_all(socket, (char *)pkt, size) == size;
 }
 
-static bool recv_packet(int socket, Packet *pkt) {
-	ssize_t len = read_all(socket, (char*)pkt, packet_header_size());
-	if (len <= 0 || len != packet_header_size())
-		return false;
-	if (pkt->len > sizeof(pkt->u.msg)) {
-		pkt->len = 0;
-		return false;
+/* Reads the next packet, or as much of it as there is. On a blocking socket
+ * it waits for all of it. */
+static enum PacketStatus recv_packet(int socket, PacketReader *in) {
+	for (;;) {
+		size_t size = packet_header_size();
+		if (in->len >= size) {
+			if (in->pkt.len > sizeof(in->pkt.u.msg))
+				return PACKET_ERROR;
+			size = packet_size(&in->pkt);
+			if (in->len == size) {
+				in->len = 0;
+				return PACKET_READY;
+			}
+		}
+		ssize_t res = read(socket, (char*)&in->pkt + in->len, size - in->len);
+		if (res == -1 && errno == EINTR)
+			continue;
+		if (res == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			return PACKET_PARTIAL;
+		if (res <= 0)
+			return PACKET_ERROR;
+		in->len += res;
 	}
-	if (pkt->len > 0) {
-		len = read_all(socket, pkt->u.msg, pkt->len);
-		if (len <= 0 || len != pkt->len)
+}
+
+static size_t queue_len(const Queue *q) {
+	return q->end - q->start;
+}
+
+static void queue_clear(Queue *q) {
+	free(q->buf);
+	memset(q, 0, sizeof *q);
+}
+
+static bool queue_add(Queue *q, const char *buf, size_t len) {
+	if (q->size - q->end < len && q->start > 0) {
+		memmove(q->buf, q->buf + q->start, queue_len(q));
+		q->end -= q->start;
+		q->start = 0;
+	}
+	if (q->size - q->end < len) {
+		size_t size = q->size ? q->size : sizeof(Packet);
+		while (size - q->end < len)
+			size *= 2;
+		char *p = realloc(q->buf, size);
+		if (!p)
 			return false;
+		q->buf = p;
+		q->size = size;
 	}
+	memcpy(q->buf + q->end, buf, len);
+	q->end += len;
 	return true;
+}
+
+/* Writes as much as the (non-blocking) fd accepts now. Returns false if
+ * writing failed. */
+static bool queue_flush(Queue *q, int fd) {
+	while (queue_len(q) > 0) {
+		ssize_t res = write(fd, q->buf + q->start, queue_len(q));
+		if (res == -1 && errno == EINTR)
+			continue;
+		if (res == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			return true;
+		if (res <= 0)
+			return false;
+		q->start += res;
+	}
+	queue_clear(q);
+	return true;
+}
+
+/* milliseconds of a clock which only moves forward */
+static int64_t now_ms(void) {
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 #include "client.c"
@@ -272,12 +361,12 @@ static int session_connect(const char *name) {
 }
 
 static pid_t session_exists(const char *name) {
-	Packet pkt;
+	PacketReader in = { .len = 0 };
 	pid_t pid = 0;
 	if ((server.socket = session_connect(name)) == -1)
 		return pid;
-	if (client_recv_packet(&pkt) && pkt.type == MSG_PID)
-		pid = pkt.u.l;
+	if (recv_packet(server.socket, &in) == PACKET_READY && in.pkt.type == MSG_PID)
+		pid = in.pkt.u.l;
 	close(server.socket);
 	return pid;
 }
