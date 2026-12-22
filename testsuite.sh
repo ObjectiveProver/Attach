@@ -346,6 +346,34 @@ run_test_detached "events" "./events.sh all" "./events.sh"
 
 rm ./events.sh
 
+# the session used last is listed first, however often they are listed
+run_test_order() {
+	check_environment || return 1;
+
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo -n "Running test order "
+	local name order=
+	for name in one two three; do
+		sleep 0.3 | $ATTACH $name sleep 20 > /dev/null 2>&1
+	done
+	sleep 0.3 | $ATTACH one > /dev/null 2>&1
+	for i in 1 2 3; do
+		order="$order$($ATTACH | sed '1d; s/.*\t//' | tr '\n' ' ')"
+	done
+	kill $($ATTACH | sed 1d | cut -f 3)
+	sleep 0.5
+	if [ "$order" = "one three two one three two one three two " ]; then
+		TESTS_OK=$((TESTS_OK + 1))
+		echo "OK"
+		return 0
+	else
+		echo "$order FAIL"
+		return 1
+	fi
+}
+
+run_test_order
+
 cat > long-running.sh <<-EOT
 	#!/bin/sh
 	echo Start

@@ -640,13 +640,16 @@ static int session_filter(const struct dirent *d) {
 	return strstr(d->d_name, server.host) != NULL;
 }
 
+/* least recently used first, see server_mark_socket */
 static int session_comparator(const struct dirent **a, const struct dirent **b) {
-	struct stat sa, sb;
-	if (stat((*a)->d_name, &sa) != 0)
-		return -1;
-	if (stat((*b)->d_name, &sb) != 0)
-		return 1;
-	return sa.st_atime < sb.st_atime ? -1 : 1;
+	struct stat sa = { 0 }, sb = { 0 };
+	stat((*a)->d_name, &sa); /* one that is gone stays 0 */
+	stat((*b)->d_name, &sb);
+	if (sa.st_ctim.tv_sec != sb.st_ctim.tv_sec)
+		return sa.st_ctim.tv_sec < sb.st_ctim.tv_sec ? -1 : 1;
+	if (sa.st_ctim.tv_nsec != sb.st_ctim.tv_nsec)
+		return sa.st_ctim.tv_nsec < sb.st_ctim.tv_nsec ? -1 : 1;
+	return strcmp((*b)->d_name, (*a)->d_name);
 }
 
 static int list_session(void) {

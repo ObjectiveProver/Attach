@@ -48,16 +48,25 @@ static void client_free(Client *c) {
 	free(c);
 }
 
-static void server_mark_socket_exec(bool exec, bool usr) {
-	struct stat sb;
-	if (stat(sockaddr.sun_path, &sb) == -1)
-		return;
-	mode_t mode = sb.st_mode;
-	mode_t flag = usr ? S_IXUSR : S_IXGRP;
-	if (exec)
-		mode |= flag;
-	else
-		mode &= ~flag;
+/* the client which attached last controls the window size */
+static Client *server_primary_client(void) {
+	Client *c = server.clients;
+	while (c && !c->replayed)
+		c = c->next;
+	return c;
+}
+
+/* The list of sessions learns their state from the permissions of the socket,
+ * without having to ask each server: S_IXUSR is set while a client is
+ * attached, S_IXGRP once the application has ended. The kernel uses neither
+ * for sockets. The time of this change (st_ctime) tells when the session was
+ * last used, so a client which only asks for the pid must not cause one. */
+static void server_mark_socket(void) {
+	mode_t mode = S_IRUSR|S_IWUSR;
+	if (server_primary_client())
+		mode |= S_IXUSR;
+	if (server.exit_status != -1)
+		mode |= S_IXGRP;
 	chmod(sockaddr.sun_path, mode);
 }
 
@@ -177,6 +186,7 @@ static void server_send_replay(Client *c) {
 
 	c->replayed = true;
 	c->skip_output = true;
+	server_mark_socket();
 	if (r->max == 0)
 		return;
 
@@ -226,7 +236,7 @@ static void server_pty_died_handler(int sig) {
 	while (waitpid(-1, &status, WNOHANG) > 0) {
 		/* killed by a signal: the status a shell gives it */
 		server.exit_status = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
-		server_mark_socket_exec(true, false);
+		server_mark_socket();
 	}
 
 	debug("server pty died: %d\n", server.exit_status);
@@ -244,8 +254,6 @@ static Client *server_accept_client(void) {
 	Client *c = client_malloc(newfd);
 	if (!c)
 		goto error;
-	if (!server.clients)
-		server_mark_socket_exec(true, true);
 	c->socket = newfd;
 	c->state = STATE_CONNECTED;
 	c->next = server.clients;
@@ -403,7 +411,7 @@ static void server_mainloop(void) {
 					break;
 				case MSG_RESIZE:
 					c->state = STATE_ATTACHED;
-					if (c == server.clients)
+					if (c == server_primary_client())
 						server_resize(c, pkt);
 					c->need_redraw = false;
 					kill(-server.pid, SIGWINCH);
@@ -420,19 +428,20 @@ static void server_mainloop(void) {
 			}
 
 			if (c->state == STATE_DISCONNECTED) {
-				bool first = (c == server.clients);
+				bool attached = c->replayed;
+				bool primary = (c == server_primary_client());
 				Client *t = c->next;
 				client_free(c);
 				*prev_next = c = t;
-				if (first && server.clients) {
+				if (primary && server_primary_client()) {
 					Packet pkt = {
 						.type = MSG_RESIZE,
 						.len = 0,
 					};
-					server_send_packet(server.clients, &pkt);
-				} else if (!server.clients) {
-					server_mark_socket_exec(false, true);
+					server_send_packet(server_primary_client(), &pkt);
 				}
+				if (attached)
+					server_mark_socket();
 				continue;
 			}
 
