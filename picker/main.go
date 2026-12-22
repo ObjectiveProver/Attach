@@ -8,6 +8,7 @@
 // To open another, type host:name and press Enter: it goes to ssh as is,
 // so any ssh destination works, listed or not. A bare host (or host:)
 // opens the session named below, :name goes to the first listed host.
+// Enter prefers the highlighted entry, Ctrl+O takes what is typed as it is.
 // Detaching brings the list back; Esc leaves for a normal shell.
 //
 // Hosts are ssh destinations, "local" is this machine. Without arguments

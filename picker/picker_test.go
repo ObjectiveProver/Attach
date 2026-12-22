@@ -175,12 +175,12 @@ func TestRows(t *testing.T) {
 	if m.selectedKey() != "box:work" {
 		t.Errorf("selected %q", m.selectedKey())
 	}
-	if tg, err, _ := m.target(); err != nil || tg.String() != "box:work" {
+	if tg, err, _ := m.target(false); err != nil || tg.String() != "box:work" {
 		t.Errorf("target %v %v", tg, err)
 	}
 
 	m = testModel(":new")
-	if tg, err, pending := m.target(); err != nil || pending != pendingNothing || tg.String() != "vm:new" {
+	if tg, err, pending := m.target(false); err != nil || pending != pendingNothing || tg.String() != "vm:new" {
 		t.Errorf("target %v %v %v", tg, err, pending)
 	}
 	if !strings.Contains(m.hint(), "new session") {
@@ -285,8 +285,35 @@ func TestPaste(t *testing.T) {
 	m := testModel("")
 	tm, _ := m.Update(tea.PasteMsg{Content: "box:new"})
 	m = tm.(model)
-	if tg, err, _ := m.target(); err != nil || tg.String() != "box:new" {
+	if tg, err, _ := m.target(false); err != nil || tg.String() != "box:new" {
 		t.Errorf("query %q opens %v %v", m.query(), tg, err)
+	}
+}
+
+// Ctrl+O opens the query as typed, also if it matches a session.
+func TestOpenAsTyped(t *testing.T) {
+	for q, want := range map[string]string{
+		"box:wor": "box:wor", // not box:work
+		":wor":    "vm:wor",
+		"work":    "work:main",
+		"":        "",
+	} {
+		m := testModel(q)
+		m.memory = memory{}
+		tg, err, wait := m.target(true)
+		if wait != pendingNothing || (err == nil) != (want != "") || err == nil && tg.String() != want {
+			t.Errorf("%q opens %v %v, want %q", q, tg, err, want)
+		}
+		if m, _ = press(m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl}); m.opening != (want != "") {
+			t.Errorf("%q: opening %v", q, m.opening)
+		}
+	}
+	m := testModel("box:wor")
+	if h := ansi.Strip(m.hint()); h != " → box:work · Ctrl+O box:wor" {
+		t.Errorf("hint %q", h)
+	}
+	if h := ansi.Strip(testModel("box:work").hint()); strings.Contains(h, "Ctrl+O") {
+		t.Errorf("hint %q", h)
 	}
 }
 
@@ -376,7 +403,7 @@ func TestOpenRemembers(t *testing.T) {
 
 	m := testModel("new:x")
 	m.memory = memory{path}
-	m.open()
+	m.open(false)
 	if len(m.hosts) != 4 || m.hosts[3].name != "new" || remembered(m) != "new" {
 		t.Fatalf("hosts %v, remembered %q", m.hosts, remembered(m))
 	}
@@ -397,7 +424,7 @@ func TestOpenRemembers(t *testing.T) {
 	// a listed host isn't remembered again
 	m = testModel("vm:x")
 	m.memory = memory{path}
-	m.open()
+	m.open(false)
 	if len(m.hosts) != 3 || remembered(m) != "new" {
 		t.Errorf("hosts %v, remembered %q", m.hosts, remembered(m))
 	}
@@ -405,7 +432,7 @@ func TestOpenRemembers(t *testing.T) {
 	// a host that can't be listed after its first session isn't kept
 	m = testModel("typo:x")
 	m.memory = memory{path}
-	m.open()
+	m.open(false)
 	m = back(m, "typo", nil)
 	m = listed(m, "typo", errors.New("ssh failed"))
 	if len(m.hosts) != 3 || remembered(m) != "new" {

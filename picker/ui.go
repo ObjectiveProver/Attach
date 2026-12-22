@@ -108,6 +108,7 @@ type model struct {
 	isHost   map[string]bool // cached host checks of queries
 	checking map[string]bool
 	waiting  string // query Enter was pressed on, until it is known what it opens
+	exact    bool   // and it was Ctrl+O instead
 	opening  bool   // a session was asked for, until it returns
 	status   string // last error, cleared by the next key
 }
@@ -346,9 +347,13 @@ const (
 	pendingHosts           // hosts still loading
 )
 
-// target returns what Enter opens now, unless something is pending.
-func (m model) target() (target, error, pending) {
+// target returns what Enter opens now, unless something is pending. With
+// exact it's what Ctrl+O opens: the query as typed, whatever it matches.
+func (m model) target(exact bool) (target, error, pending) {
 	q, pick := m.query(), m.selectedKey()
+	if exact {
+		pick = ""
+	}
 	wait := pendingNothing
 	isHost := false
 	if needsHostCheck(q, pick) {
@@ -363,7 +368,7 @@ func (m model) target() (target, error, pending) {
 		if !hostKnown {
 			wait = pendingHosts
 		}
-	case q != "" && pick == "" && !strings.Contains(q, ":") && m.hostIndex(q) < 0 && m.loading():
+	case !exact && q != "" && pick == "" && !strings.Contains(q, ":") && m.hostIndex(q) < 0 && m.loading():
 		// it may still match a session, rather than name a host
 		wait = pendingHosts
 	}
@@ -394,20 +399,20 @@ func (m *model) checkNow(q string) tea.Cmd {
 	return func() tea.Msg { return hostCheckMsg{q, c.isHost(q)} }
 }
 
-// open opens what Enter means now, or once that is known. Pressing Enter
+// open opens what Enter (or with exact Ctrl+O) means now, or once that is known. Pressing Enter
 // again meanwhile does nothing more: each session asked for would open, one
 // after the other. (These methods change the model, so Update calls them
 // before it returns it: in "return m, m.open()" Go doesn't say which of the
 // two is evaluated first.)
-func (m *model) open() tea.Cmd {
+func (m *model) open(exact bool) tea.Cmd {
 	if m.opening {
 		return nil
 	}
 	m.waiting = ""
-	t, err, wait := m.target()
+	t, err, wait := m.target(exact)
 	if wait != pendingNothing {
 		q := m.query()
-		m.waiting = q
+		m.waiting, m.exact = q, exact
 		if wait == pendingHosts || m.checking[q] {
 			return nil
 		}
@@ -473,7 +478,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.rebuild(false)
 		if m.waiting != "" {
-			cmd := m.open()
+			cmd := m.open(m.exact)
 			return m, cmd
 		}
 		return m, m.checkSoon()
@@ -501,7 +506,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		delete(m.checking, msg.query)
 		m.isHost[msg.query] = msg.isHost
 		if m.waiting != "" && msg.query == m.waiting {
-			cmd := m.open()
+			cmd := m.open(m.exact)
 			return m, cmd
 		}
 		return m, nil
@@ -523,14 +528,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyPressMsg:
 		m.status = ""
-		if msg.String() != "enter" {
+		if k := msg.String(); k != "enter" && k != "ctrl+o" {
 			m.waiting = "" // any other key takes Enter back
 		}
 		switch msg.String() {
 		case "esc", "ctrl+c", "ctrl+g", "ctrl+q":
 			return m, tea.Quit
 		case "enter":
-			cmd := m.open()
+			cmd := m.open(false)
+			return m, cmd
+		case "ctrl+o":
+			cmd := m.open(true)
 			return m, cmd
 		case "up", "ctrl+p":
 			m.move(-1)
@@ -637,7 +645,8 @@ func (m model) View() tea.View {
 	return v
 }
 
-// keyHelp is the line of keys at the bottom: keys bold, what they do
+// keyHelp is the line of keys at the bottom (Ctrl+O is only in the hint, when
+// it makes a difference, as all wouldn't fit in 80 columns): keys bold, what they do
 // dimmed. Bold and faint cancel out in many terminals, so the keys
 // aren't dimmed.
 func keyHelp() string {
@@ -662,7 +671,7 @@ func (m model) hint() string {
 	if m.waiting != "" {
 		return " " + stDim.Render("looking up "+m.waiting+"…")
 	}
-	t, err, wait := m.target()
+	t, err, wait := m.target(false)
 	if errors.Is(err, errNothing) || wait == pendingHosts {
 		if m.loading() {
 			return " " + m.spinner.View() + stDim.Render(" asking hosts")
@@ -686,6 +695,10 @@ func (m model) hint() string {
 		if !found {
 			s += stDim.Render(" (new session)")
 		}
+	}
+	// a session typed in full, but with a name that matches another
+	if x, err, _ := m.target(true); err == nil && x != t && strings.Contains(m.query(), ":") {
+		s += stDim.Render(" · ") + stKey.Render("Ctrl+O") + stDim.Render(" "+x.String())
 	}
 	return s
 }

@@ -183,6 +183,9 @@ the line under it always says what Enter will open.
   own `HostName`), or a name that resolves (`/etc/hosts`, DNS, Tailscale's
   MagicDNS...). For any other host that matches a listed session, such as
   one only reachable through a jump host, end it with `:`, e.g. `box.lan:`.
+- **Ctrl+O** opens exactly what you typed, to create a session whose name
+  matches another: with `box:work` in the list, `box:wor` and Enter opens
+  `box:work`, and Ctrl+O creates `box:wor`.
 - Pressed before the hosts have answered, Enter waits for them if what it
   opens depends on it. Any other key takes it back.
 - **Tab** copies the highlighted entry into the filter, to edit it into
