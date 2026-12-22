@@ -401,6 +401,62 @@ run_test_sigterm() {
 
 run_test_sigterm "sigterm"
 
+# names which contain the host's, and a relative folder of sockets
+run_test_listed() {
+	check_environment || return 1;
+
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo -n "Running test listed "
+	local name="a@$(uname -n)" listed relative
+	sleep 0.3 | $ATTACH "$name" sleep 20 > /dev/null 2>&1
+	listed=$($ATTACH | sed '1d; s/.*\t//')
+	kill $($ATTACH | sed 1d | cut -f 3)
+	mkdir -p rel
+	sleep 0.3 | ATTACH_SOCKET_DIR=rel $ATTACH b sleep 20 > /dev/null 2>&1
+	relative=$(ATTACH_SOCKET_DIR=rel $ATTACH | sed '1d; s/.*\t//')
+	kill $(ATTACH_SOCKET_DIR=rel $ATTACH | sed 1d | cut -f 3)
+	sleep 0.5
+	rm -r rel
+	if [ "$listed" = "$name" ] && [ "$relative" = b ]; then
+		TESTS_OK=$((TESTS_OK + 1))
+		echo "OK"
+		return 0
+	else
+		echo "'$listed' '$relative' FAIL"
+		return 1
+	fi
+}
+
+run_test_listed
+
+# SIGUSR1 to the server recreates a deleted socket, with the session's state
+run_test_sigusr1() {
+	check_environment || return 1;
+
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo -n "Running test sigusr1 "
+	sleep 3 | $ATTACH usr1 sh -c 'echo "$ATTACH_SOCKET" > usr1.socket; sleep 20' > /dev/null 2>&1 &
+	sleep 1
+	local server=$($ATTACH | sed 1d | cut -f 3)
+	rm "$(cat usr1.socket)"
+	kill -USR1 $server
+	sleep 0.5
+	local listed=$($ATTACH | sed 1d | cut -c 1)
+	kill $server
+	wait $!
+	rm usr1.socket
+	if [ "$listed" = "*" ]; then
+		TESTS_OK=$((TESTS_OK + 1))
+		echo "OK"
+		return 0
+	else
+		echo "'$listed' FAIL"
+		return 1
+	fi
+}
+
+run_test_sigusr1
+
 cat > long-running.sh <<-EOT
 	#!/bin/sh
 	echo Start

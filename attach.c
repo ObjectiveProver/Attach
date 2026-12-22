@@ -638,8 +638,17 @@ static bool session_is_own(const char *name) {
 	return same;
 }
 
+/* Length of the session name in the name of a socket, which ends in the host
+ * as the folder may be shared by several. 0 if it is another host's. */
+static size_t session_name_len(const char *file) {
+	size_t len = strlen(file), hostlen = strlen(server.host);
+	if (len <= hostlen || strcmp(file + len - hostlen, server.host))
+		return 0;
+	return len - hostlen;
+}
+
 static int session_filter(const struct dirent *d) {
-	return strstr(d->d_name, server.host) != NULL;
+	return session_name_len(d->d_name) > 0;
 }
 
 /* least recently used first, see server_mark_socket */
@@ -656,36 +665,43 @@ static int session_comparator(const struct dirent **a, const struct dirent **b) 
 
 static int list_session(void) {
 	if (!create_socket_dir(&sockaddr))
-		return 1;
+		die("list-session");
 	if (chdir(sockaddr.sun_path) == -1)
 		die("list-session");
 	struct dirent **namelist;
 	int n = scandir(sockaddr.sun_path, &namelist, session_filter, session_comparator);
 	if (n < 0)
-		return 1;
+		die("list-session");
 	printf("Active sessions (on host %s)\n", server.host+1);
 	while (n--) {
 		struct stat sb; char buf[255];
 		if (stat(namelist[n]->d_name, &sb) == 0 && S_ISSOCK(sb.st_mode)) {
-			pid_t pid = 0;
 			strftime(buf, sizeof(buf), "%a%t %F %T", localtime(&sb.st_mtime));
 			char status = ' ';
-			char *local = strstr(namelist[n]->d_name, server.host);
-			if (local) {
-				*local = '\0'; /* truncate hostname if we are local */
-				if (!(pid = session_exists(namelist[n]->d_name)))
-					continue;
-			}
+			namelist[n]->d_name[session_name_len(namelist[n]->d_name)] = '\0';
+			pid_t pid = session_exists(namelist[n]->d_name);
 			if (sb.st_mode & S_IXUSR)
 				status = '*';
 			else if (sb.st_mode & S_IXGRP)
 				status = '+';
-			printf("%c %s\t%jd\t%s\n", status, buf, (intmax_t)pid, namelist[n]->d_name);
+			if (pid)
+				printf("%c %s\t%jd\t%s\n", status, buf, (intmax_t)pid, namelist[n]->d_name);
 		}
 		free(namelist[n]);
 	}
 	free(namelist);
 	return 0;
+}
+
+/* The server and the list change their working directory, and a program in a
+ * session may too before it uses attach. */
+static bool make_socket_dir_absolute(void) {
+	char cwd[PATH_MAX], path[2 * PATH_MAX];
+	const char *dir = getenv("ATTACH_SOCKET_DIR");
+	if (!dir || !dir[0] || dir[0] == '/')
+		return true;
+	return getcwd(cwd, sizeof cwd) && xsnprintf(path, sizeof path, "%s/%s", cwd, dir) &&
+	       setenv("ATTACH_SOCKET_DIR", path, 1) == 0;
 }
 
 int main(int argc, char *argv[]) {
@@ -712,6 +728,9 @@ int main(int argc, char *argv[]) {
 			usage();
 		}
 	}
+
+	if (!make_socket_dir_absolute())
+		die("socket-dir");
 
 	/* without a session name list the sessions */
 	if (optind >= argc)

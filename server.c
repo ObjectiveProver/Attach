@@ -274,12 +274,16 @@ error:
 	return NULL;
 }
 
+/* Creates the socket again if it was deleted. As all handlers of the server
+ * this only runs while it waits, see server_mainloop, so it may do more than
+ * a signal handler usually can. */
 static void server_sigusr1_handler(int sig) {
 	int socket = server_create_socket(server.session_name);
 	if (socket != -1) {
 		if (server.socket)
 			close(server.socket);
 		server.socket = socket;
+		server_mark_socket();
 	}
 }
 
