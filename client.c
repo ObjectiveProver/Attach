@@ -2,6 +2,16 @@ static void client_sigwinch_handler(int sig) {
 	client.need_resize = true;
 }
 
+static volatile sig_atomic_t client_terminated;
+
+/* Leaves as the detach key does, to not leave the terminal in raw mode. The
+ * terminal may be gone and accept no output though, or the signal arrive just
+ * before the client waits for something else: the alarm ends it then. */
+static void client_sigterm_handler(int sig) {
+	client_terminated = true;
+	alarm(3);
+}
+
 /* The server may not take input as fast as it comes, and must not be waited
  * for: it may itself wait for this client to take output. Past this many
  * queued bytes the terminal is not read. */
@@ -374,6 +384,12 @@ static int client_mainloop(void) {
 	bool stdin_eof = false;
 
 	while (server.running) {
+		if (client_terminated) {
+			Packet pkt = { .type = MSG_DETACH, .len = 0 };
+			client_send_packet(&pkt);
+			return -1;
+		}
+
 		/* all input was sent and there is no more: detach, but leave
 		 * the session running */
 		if (stdin_eof && queue_len(&client.out) == 0)

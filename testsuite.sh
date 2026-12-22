@@ -374,6 +374,33 @@ run_test_order() {
 
 run_test_order
 
+# $1 => session-name
+# SIGTERM detaches a client, which resets the terminal.
+run_test_sigterm() {
+	check_environment || return 1;
+
+	local name="$1"
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo -n "Running test sigterm: $name "
+	local before=$(stty -g < /dev/tty)
+	(sleep 1; pkill -TERM -o -f "^$ATTACH $name ") &
+	$ATTACH "$name" sleep 4 > "$name.out" 2>&1 < /dev/tty
+	local status=$?
+	local after=$(stty -g < /dev/tty)
+	timeout --foreground 8 $ATTACH "$name" > /dev/null 2>&1 < /dev/tty
+	if [ $? -eq 0 ] && [ $status -eq 0 ] && [ "$before" = "$after" ] && grep -q detached "$name.out"; then
+		rm "$name.out"
+		TESTS_OK=$((TESTS_OK + 1))
+		echo "OK"
+		return 0
+	else
+		echo "FAIL"
+		return 1
+	fi
+}
+
+run_test_sigterm "sigterm"
+
 cat > long-running.sh <<-EOT
 	#!/bin/sh
 	echo Start
