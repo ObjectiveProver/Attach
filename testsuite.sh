@@ -302,6 +302,31 @@ run_test_status "killed" 'kill -KILL $$' 137
 run_test_output "background" "setsid sleep 40 & sleep 0.3; echo last words" "last words"
 run_test_output "background-output" "(trap '' HUP; exec timeout 40 yes) & sleep 0.3; exit 0" "y"
 
+# $1 => session-name
+# The end of a paste arrives in two parts, the detach key after it works.
+run_test_split_paste() {
+	check_environment || return 1;
+
+	local name="$1"
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo -n "Running test split paste: $name "
+	{ sleep 1; printf '\033[200~a\034b\033[20'; sleep 0.3; printf '1~'; sleep 0.3; printf '\034after'; sleep 1; } |
+		$ATTACH "$name" sh -c "stty raw -echo; timeout --foreground 3 cat > $name.out; true" > /dev/null 2>&1
+	timeout --foreground 5 $ATTACH "$name" > /dev/null 2>&1 < /dev/tty
+	printf '\033[200~a\034b\033[201~' > "$name.expected"
+	if cmp "$name.expected" "$name.out"; then
+		rm "$name.expected" "$name.out"
+		TESTS_OK=$((TESTS_OK + 1))
+		echo "OK"
+		return 0
+	else
+		echo "FAIL"
+		return 1
+	fi
+}
+
+run_test_split_paste "split-paste"
+
 cat > long-running.sh <<-EOT
 	#!/bin/sh
 	echo Start

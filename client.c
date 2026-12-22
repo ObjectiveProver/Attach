@@ -276,11 +276,18 @@ static bool client_modifiers_match(unsigned int field, unsigned int mods) {
 
 static bool client_in_paste;
 
+/* longest start of a sequence kept until the next read, all those looked for
+ * are shorter */
+#define CLIENT_SPLIT_MAX 32
+
 /* Returns the offset of the detach key in buf or -1. Besides the plain byte
  * the key is recognised in the forms terminals send while an application
  * has enabled the kitty keyboard protocol (CSI code ; mods u) or xterm's
- * modifyOtherKeys (CSI 27 ; mods ; code ~). Pasted text is ignored. */
-static ssize_t client_find_detach_key(const char *buf, size_t len) {
+ * modifyOtherKeys (CSI 27 ; mods ; code ~). Pasted text is ignored.
+ *
+ * *split is set to the offset of a sequence at the end of buf which continues
+ * in the next read, len if there is none. */
+static ssize_t client_scan_input(const char *buf, size_t len, size_t *split) {
 	unsigned char key = KEY_DETACH;
 	unsigned int code = key, mods = 0;
 	if (key < 0x20) {
@@ -290,7 +297,10 @@ static ssize_t client_find_detach_key(const char *buf, size_t len) {
 		mods = 4; /* ctrl */
 	}
 
+	*split = len;
 	for (size_t i = 0; i < len; i++) {
+		if (buf[i] == '\033' && len - i < CLIENT_SPLIT_MAX)
+			*split = i;
 		if (buf[i] == '\033' && i + 1 < len && buf[i+1] == '[') {
 			unsigned int p[3][2];
 			int n;
@@ -313,6 +323,7 @@ static ssize_t client_find_detach_key(const char *buf, size_t len) {
 						return i;
 				}
 				i += seqlen - 1;
+				*split = len;
 				continue;
 			}
 		}
@@ -320,6 +331,25 @@ static ssize_t client_find_detach_key(const char *buf, size_t len) {
 			return i;
 	}
 	return -1;
+}
+
+/* Same for input as it is read, where a sequence may be split in two: long
+ * pastes are read in pieces, and missing the end of one would make the detach
+ * key look like pasted text from then on. The start is sent on at once, as
+ * it may as well be a lone Escape key, and looked at again with the rest. */
+static ssize_t client_find_detach_key(const char *buf, size_t len) {
+	static char joined[CLIENT_SPLIT_MAX + sizeof(((Packet *)0)->u.msg)];
+	static size_t kept;
+	size_t split;
+
+	memcpy(joined + kept, buf, len);
+	ssize_t key = client_scan_input(joined, kept + len, &split);
+	size_t before = kept;
+	kept = kept + len - split;
+	memmove(joined, joined + split, kept);
+	if (key == -1)
+		return -1;
+	return key > before ? key - before : 0;
 }
 
 static int client_mainloop(void) {
