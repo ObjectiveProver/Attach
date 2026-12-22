@@ -220,6 +220,21 @@ static void client_restore_terminal(void) {
 	fflush(stdout);
 }
 
+/* A bug in the client (see CFLAGS_STATIC in the Makefile) does not leave the
+ * terminal in raw mode. Nothing but system calls is safe here. */
+static void client_crash_handler(int sig) {
+	/* the default action is back, see SA_RESETHAND, and ends the client
+	 * when the signal is raised again */
+	if (terminal_setup) {
+		static const char reset[] = TERMINAL_RESET_ALT_SCREEN TERMINAL_RESET "\r\n";
+		if (write(STDOUT_FILENO, reset, sizeof(reset) - 1) == -1) {
+			/* nothing else to try */
+		}
+		tcsetattr(STDIN_FILENO, TCSANOW, &orig_term);
+	}
+	raise(sig);
+}
+
 static void client_setup_terminal(void) {
 	static bool registered;
 	if (!has_term)

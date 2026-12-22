@@ -58,8 +58,13 @@ all: ${BIN}
 # getpwuid still loads shared NSS modules at runtime.
 CC_STATIC ?= musl-gcc
 # hardening: stack protector, position independent (static-pie, the load
-# address is randomized) and read-only relocations
-CFLAGS_STATIC ?= -Os -pipe -ffunction-sections -fdata-sections -fPIE -fstack-protector-all
+# address is randomized) and read-only relocations. A number that overflows or
+# an index outside of its array stops the program there (SIGILL), instead of
+# it going on with corrupted memory. _FORTIFY_SOURCE would do nothing, musl
+# does not support it.
+CFLAGS_STATIC ?= -Os -pipe -ffunction-sections -fdata-sections -fPIE -fstack-protector-all \
+	-fstack-clash-protection -fsanitize=signed-integer-overflow,bounds \
+	-fsanitize-undefined-trap-on-error
 LDFLAGS_STATIC ?= -static-pie -Wl,--gc-sections -Wl,-z,now -Wl,-z,relro
 
 ${BIN}: *.c

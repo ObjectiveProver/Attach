@@ -375,32 +375,38 @@ run_test_order() {
 
 run_test_order
 
-# $1 => session-name
-# SIGTERM detaches a client, which resets the terminal.
-run_test_sigterm() {
+# $1 => session-name, $2 => signal, $3 => expected exit status, $4 => what the
+# client says, if anything
+# A client which gets a signal leaves the terminal as it was, and the session
+# running.
+run_test_signal() {
 	check_environment || return 1;
 
 	local name="$1"
 	TESTS_RUN=$((TESTS_RUN + 1))
-	echo -n "Running test sigterm: $name "
+	echo -n "Running test signal: $name "
 	local before=$(stty -g < /dev/tty)
-	(sleep 1; pkill -TERM -o -f "^$ATTACH $name ") &
+	(sleep 1; pkill -$2 -o -f "^$ATTACH $name ") &
 	$ATTACH "$name" sleep 4 > "$name.out" 2>&1 < /dev/tty
 	local status=$?
 	local after=$(stty -g < /dev/tty)
 	timeout --foreground 8 $ATTACH "$name" > /dev/null 2>&1 < /dev/tty
-	if [ $? -eq 0 ] && [ $status -eq 0 ] && [ "$before" = "$after" ] && grep -q detached "$name.out"; then
+	# the title is restored last
+	if [ $? -eq 0 ] && [ $status -eq $3 ] && [ "$before" = "$after" ] &&
+	   grep -qF "$(printf '\033[23;0t')" "$name.out" && grep -q "$4" "$name.out"; then
 		rm "$name.out"
 		TESTS_OK=$((TESTS_OK + 1))
 		echo "OK"
 		return 0
 	else
-		echo "FAIL"
+		echo "exit status $status, expected $3 FAIL"
 		return 1
 	fi
 }
 
-run_test_sigterm "sigterm"
+run_test_signal "sigterm" TERM 0 detached
+# what the checks built in raise when they find a bug
+run_test_signal "crash" ILL 132 ""
 
 # names which contain the host's, and a relative folder of sockets
 run_test_listed() {

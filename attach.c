@@ -603,6 +603,13 @@ static bool attach_session(const char *name) {
 	sigaction(SIGWINCH, &sa, NULL);
 	sa.sa_handler = client_sigterm_handler;
 	sigaction(SIGTERM, &sa, NULL);
+	sa.sa_flags = SA_RESETHAND;
+	sa.sa_handler = client_crash_handler;
+	sigaction(SIGILL, &sa, NULL);
+	sigaction(SIGSEGV, &sa, NULL);
+	sigaction(SIGBUS, &sa, NULL);
+	sigaction(SIGABRT, &sa, NULL);
+	sa.sa_flags = 0;
 	sa.sa_handler = SIG_IGN;
 	sigaction(SIGPIPE, &sa, NULL);
 

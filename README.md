@@ -277,7 +277,9 @@ make
 This writes the static binary to `bin/attach`. musl is used instead of the
 system's glibc because a static glibc binary still loads system libraries
 at runtime to look up users. The binary is built hardened (stack
-protector, position independent, read-only relocations).
+protector, position independent, read-only relocations), and with checks
+that stop it at a number that overflows or an index outside of its array,
+rather than let it go on with corrupted memory.
 
 To change defaults such as the detach key or the replay buffer size
 (`REPLAY_BUFFER_SIZE`, 0 turns replay off), edit the settings at the top
@@ -306,7 +308,12 @@ For development:
   folder. Run under `script` with its input from `/dev/null`, the attached
   awk test fails with a `^@`: see the note at the top of `testsuite.sh`.
   It runs the picker's Go tests first (`make test-picker` runs only
-  those).
+  those), and the inputs kept from fuzzing (`make test-corpus`).
+- `make fuzz` feeds random input to the parsers for a minute and needs
+  clang. Worth running after changing `replay.c`, the search for the
+  detach key or how packets are read; `FUZZ_TIME=600` runs it for longer.
+  An input that breaks something is left in `fuzz/out`; copy it to
+  `fuzz/corpus/<target>` for `make test` to try it from then on.
 
 ## License
 
