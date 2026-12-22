@@ -72,11 +72,12 @@ static build: ${BIN}
 
 picker: ${PICKER_BINS}
 
-# static (no cgo), without build paths or debug info
+# static (no cgo), without build paths, debug info or the commit, so that the
+# same sources always give the same binary
 bin/%/attach-picker: ${PICKER_SRC}
 	@mkdir -p $(@D)
 	CGO_ENABLED=0 GOOS=$(word 1,$(subst -, ,$*)) GOARCH=$(word 2,$(subst -, ,$*)) \
-		${GO} -C picker build -trimpath -ldflags "-s -w" -o $(CURDIR)/$@ .
+		${GO} -C picker build -trimpath -buildvcs=false -ldflags "-s -w" -o $(CURDIR)/$@ .
 
 # ./attach with debug output on stderr, for development
 CFLAGS_DEBUG ?= -UNDEBUG -O0 -g -Wall -Wextra -pedantic -Wno-unused-parameter -Wno-sign-compare
