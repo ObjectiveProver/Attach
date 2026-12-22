@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -63,11 +64,15 @@ func listHost(host string) ([]session, error) {
 
 // parseList reads attach's session list: a header line, then for each
 // session its status, start time, pid and name, separated by tabs, e.g.
-// "* Sat\t 2026-12-19 18:01:32\t25283\tmain". Without the header attach
-// didn't run.
+// "* Sat\t 2026-12-19 18:01:32\t25283\tmain". Lines before the header come
+// from the shell's startup files there. Without the header attach didn't run.
 func parseList(out string) ([]session, error) {
 	sc := bufio.NewScanner(strings.NewReader(out))
-	if !sc.Scan() || !strings.HasPrefix(sc.Text(), "Active sessions") {
+	found := false
+	for !found && sc.Scan() {
+		found = strings.HasPrefix(sc.Text(), "Active sessions (on host ")
+	}
+	if !found {
 		return nil, errors.New("no session list")
 	}
 	var list []session
@@ -83,7 +88,8 @@ func parseList(out string) ([]session, error) {
 		case strings.HasPrefix(f[0], "+"):
 			s.Exited = true
 		}
-		if s.Name != "" {
+		// control characters would reach the terminal
+		if s.Name != "" && !strings.ContainsFunc(s.Name, unicode.IsControl) {
 			list = append(list, s)
 		}
 	}
@@ -172,9 +178,14 @@ func openCommand(t target, shell string) *exec.Cmd {
 	if t.Host == "local" {
 		return exec.Command("attach", "--", t.Name, shell, "-l")
 	}
-	// host and name are validated, so single quotes suffice
+	// the host is validated, the name of a session that exists can have
+	// any characters
 	return exec.Command("ssh", "-t", "--", t.Host,
-		"attach -- '"+t.Name+"' \"$SHELL\" -l")
+		"attach -- "+shellQuote(t.Name)+" \"$SHELL\" -l")
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // sessionEndReset puts the terminal back in its initial state when a

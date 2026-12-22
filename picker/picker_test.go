@@ -43,6 +43,9 @@ func TestChoose(t *testing.T) {
 		{"-oProxyCommand=x:a", "", false, "vm", "!'-oProxyCommand=x' is not"},
 		{"a;b:c", "", false, "vm", "!'a;b' is not"},
 		{"user@box.lan:x", "", false, "vm", "user@box.lan:x"},
+		// a session that exists may have a name that can't be typed
+		{"", "vm:my work", false, "vm", "vm:my work"},
+		{"my", "vm:my work", false, "vm", "vm:my work"},
 	}
 	for _, tt := range tests {
 		got, err := choose(tt.query, tt.pick, tt.isHost, tt.def, "main")
@@ -91,6 +94,10 @@ func TestParseList(t *testing.T) {
 	}
 	if s, err := parseList("Active sessions (on host vm)\n"); err != nil || len(s) != 0 {
 		t.Errorf("empty list: %v %v", s, err)
+	}
+	out = "Welcome to vm\n" + out + "  Fri\t 2026-12-18 10:00:00\t7\ta\x1b[31mb\n"
+	if s, err := parseList(out); err != nil || len(s) != 3 {
+		t.Errorf("after a greeting: %v %v", s, err)
 	}
 	if _, err := parseList("bash: attach: command not found\n"); err == nil {
 		t.Error("output without header accepted")
@@ -305,6 +312,22 @@ func TestListLeftover(t *testing.T) {
 	}
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("took %v", d)
+	}
+}
+
+func TestOpenCommand(t *testing.T) {
+	c := openCommand(target{"vm", "it's $HOME"}, "/bin/sh")
+	// what the shell there makes of it
+	out, err := exec.Command("sh", "-c", `attach() { printf '%s|' "$@"; }; SHELL=/bin/zsh; `+c.Args[len(c.Args)-1]).Output()
+	if err != nil || string(out) != "--|it's $HOME|/bin/zsh|-l|" {
+		t.Errorf("got %q, %v", out, err)
+	}
+}
+
+func TestHostGivenTwice(t *testing.T) {
+	m := newModel([]string{"vm", "box", "vm"}, "/bin/sh", "main")
+	if len(m.hosts) != 2 {
+		t.Errorf("hosts %v", m.hosts)
 	}
 }
 

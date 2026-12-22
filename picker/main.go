@@ -91,12 +91,15 @@ func main() {
 }
 
 // loginShell replaces the picker with a login shell, so the terminal
-// stays usable whatever happened.
+// stays usable whatever happened. If $SHELL can't be started /bin/sh is, as
+// the terminal would close at once, every time it's opened.
 func loginShell(shell string) {
-	path, err := exec.LookPath(shell)
-	if err == nil {
-		err = syscall.Exec(path, []string{shell, "-l"}, os.Environ())
+	for _, sh := range []string{shell, "/bin/sh"} {
+		path, err := exec.LookPath(sh)
+		if err == nil {
+			err = syscall.Exec(path, []string{sh, "-l"}, os.Environ())
+		}
+		fmt.Fprintln(os.Stderr, "attach-picker:", err)
 	}
-	fmt.Fprintln(os.Stderr, "attach-picker:", err)
 	os.Exit(1)
 }

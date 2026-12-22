@@ -139,6 +139,9 @@ func newModel(hosts []string, shell, session string) model {
 		checking: map[string]bool{},
 	}
 	for _, h := range hosts {
+		if m.hostIndex(h) >= 0 {
+			continue // given twice
+		}
 		m.hosts = append(m.hosts, hostEntry{name: h, state: hostLoading})
 	}
 	m.rebuild(false)

@@ -38,14 +38,15 @@ func needsHostCheck(query, pick string) bool {
 // match: "claude:" opens claude:main, not a "main:claude" session. With
 // no match the query names the session.
 func choose(query, pick string, queryIsHost bool, defaultHost, session string) (target, error) {
+	typed := pick == ""
 	switch {
 	case strings.HasSuffix(query, ":"):
-		pick = query
+		typed = true
 	case strings.Contains(query, ":"):
-	case pick != "" && queryIsHost:
-		pick = query
+	case queryIsHost:
+		typed = true
 	}
-	if pick == "" {
+	if typed {
 		pick = query
 	}
 	if pick == "" {
@@ -55,7 +56,8 @@ func choose(query, pick string, queryIsHost bool, defaultHost, session string) (
 	if name == "" {
 		name = session
 	}
-	if !validName.MatchString(name) {
+	// one that exists may have any name attach takes
+	if typed && !validName.MatchString(name) {
 		return target{}, errors.New("use letters, digits, '.', '_' and '-' in session names")
 	}
 	if host == "" {
