@@ -81,7 +81,6 @@ type (
 	hostCheckMsg struct {
 		query  string
 		isHost bool
-		open   bool // Enter is waiting for it
 	}
 	openedMsg struct {
 		t   target
@@ -108,6 +107,8 @@ type model struct {
 
 	isHost   map[string]bool // cached host checks of queries
 	checking map[string]bool
+	waiting  string // query Enter was pressed on, until it is known what it opens
+	opening  bool   // a session was asked for, until it returns
 	status   string // last error, cleared by the next key
 }
 
@@ -357,20 +358,34 @@ func (m model) checkSoon() tea.Cmd {
 	return tea.Tick(150*time.Millisecond, func(time.Time) tea.Msg { return checkDueMsg{q} })
 }
 
-func (m *model) checkNow(q string, open bool) tea.Cmd {
+func (m *model) checkNow(q string) tea.Cmd {
 	m.checking[q] = true
 	c := m.check
 	c.hosts = nil
 	for _, h := range m.hosts {
 		c.hosts = append(c.hosts, h.name)
 	}
-	return func() tea.Msg { return hostCheckMsg{q, c.isHost(q), open} }
+	return func() tea.Msg { return hostCheckMsg{q, c.isHost(q)} }
 }
 
+// open opens what Enter means now, or once that is known. Pressing Enter
+// again meanwhile does nothing more: each session asked for would open, one
+// after the other. (These methods change the model, so Update calls them
+// before it returns it: in "return m, m.open()" Go doesn't say which of the
+// two is evaluated first.)
 func (m *model) open() tea.Cmd {
+	if m.opening {
+		return nil
+	}
+	m.waiting = ""
 	t, err, pending := m.target()
 	if pending {
-		return m.checkNow(m.query(), true)
+		q := m.query()
+		m.waiting = q
+		if m.checking[q] {
+			return nil
+		}
+		return m.checkNow(q)
 	}
 	if errors.Is(err, errNothing) {
 		return nil
@@ -379,6 +394,7 @@ func (m *model) open() tea.Cmd {
 		m.status = err.Error()
 		return nil
 	}
+	m.opening = true
 	m.addHost(t.Host)
 	cmd := titled{openCommand(t, m.shell), t.String()}
 	return tea.Exec(cmd, func(err error) tea.Msg { return openedMsg{t, err} })
@@ -448,17 +464,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if _, ok := m.isHost[msg.query]; ok || m.checking[msg.query] {
 			return m, nil
 		}
-		return m, m.checkNow(msg.query, false)
+		cmd := m.checkNow(msg.query)
+		return m, cmd
 
 	case hostCheckMsg:
 		delete(m.checking, msg.query)
 		m.isHost[msg.query] = msg.isHost
-		if msg.open && msg.query == m.query() {
-			return m, m.open()
+		if m.waiting != "" && msg.query == m.waiting {
+			cmd := m.open()
+			return m, cmd
 		}
 		return m, nil
 
 	case openedMsg:
+		m.opening = false
 		var ee *exec.ExitError
 		switch {
 		case errors.As(msg.err, &ee) && msg.t.Host != "local" && ee.ExitCode() == 255:
@@ -469,15 +488,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// back from a session: a fresh list, as hosts and sessions change
 		m.input.SetValue("")
 		m.isHost = map[string]bool{}
-		return m, m.listAll()
+		cmd := m.listAll()
+		return m, cmd
 
 	case tea.KeyPressMsg:
 		m.status = ""
+		if msg.String() != "enter" {
+			m.waiting = "" // any other key takes Enter back
+		}
 		switch msg.String() {
 		case "esc", "ctrl+c", "ctrl+g", "ctrl+q":
 			return m, tea.Quit
 		case "enter":
-			return m, m.open()
+			cmd := m.open()
+			return m, cmd
 		case "up", "ctrl+p":
 			m.move(-1)
 			return m, m.checkSoon()
@@ -503,7 +527,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "ctrl+r":
 			m.isHost = map[string]bool{}
-			return m, m.listAll()
+			cmd := m.listAll()
+			return m, cmd
 		}
 		before := m.input.Value()
 		var cmd tea.Cmd
@@ -603,6 +628,9 @@ func keyHelp() string {
 func (m model) hint() string {
 	if m.status != "" {
 		return " " + stFailed.Render(m.status)
+	}
+	if m.waiting != "" {
+		return " " + stDim.Render("looking up "+m.waiting+"…")
 	}
 	t, err, _ := m.target()
 	if errors.Is(err, errNothing) {

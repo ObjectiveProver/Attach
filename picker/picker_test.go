@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -183,6 +184,45 @@ func TestRows(t *testing.T) {
 	}
 	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "→ vm:new (new session)") {
 		t.Errorf("view:\n%s", v)
+	}
+}
+
+func press(m model, key tea.KeyPressMsg) (model, tea.Cmd) {
+	tm, cmd := m.Update(key)
+	return tm.(model), cmd
+}
+
+var enter = tea.KeyPressMsg{Code: tea.KeyEnter}
+
+// Pressing Enter twice opens one session, also while it is looked up whether
+// the query is a host.
+func TestEnterTwice(t *testing.T) {
+	m, first := press(testModel("vm:main"), enter)
+	m, second := press(m, enter)
+	if first == nil || second != nil {
+		t.Errorf("opened %v, then %v", first != nil, second != nil)
+	}
+	tm, _ := m.Update(openedMsg{target{"vm", "main"}, nil})
+	m = tm.(model)
+	m.hosts = testModel("").hosts
+	m.rebuild(false)
+	if _, cmd := press(m, enter); cmd == nil {
+		t.Error("nothing opens after a session returned")
+	}
+
+	m, first = press(testModel("wrk"), enter)
+	m, second = press(m, enter)
+	if first == nil || second != nil || m.opening || !strings.Contains(m.hint(), "looking up") {
+		t.Errorf("lookups %v, %v, opening %v, hint %q", first != nil, second != nil, m.opening, m.hint())
+	}
+	tm, cmd := m.Update(hostCheckMsg{"wrk", false})
+	if cmd == nil || !tm.(model).opening {
+		t.Error("not opened after the lookup")
+	}
+	// another key takes Enter back
+	m, _ = press(m, tea.KeyPressMsg{Code: tea.KeyDown})
+	if tm, _ := m.Update(hostCheckMsg{"wrk", false}); tm.(model).opening {
+		t.Error("opened although a key was pressed since")
 	}
 }
 
