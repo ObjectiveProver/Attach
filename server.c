@@ -1,4 +1,6 @@
-/* how long the pty stays one row smaller to make the application redraw */
+/* Essential for full screen programs: the replay restores what they wrote,
+ * which may be older than the last redraw or cut off, and they only redraw
+ * when the size changes. So the pty is made one row smaller for this long. */
 #define REDRAW_RESIZE_DELAY_MS 100
 
 /* A client may accept output more slowly than the application writes it.
@@ -141,7 +143,7 @@ static Packet *server_recv_packet(Client *c) {
 		break;
 	}
 	debug("server-recv: FAILED\n");
-	c->state = STATE_DISCONNECTED;
+	c->disconnected = true;
 	return NULL;
 }
 
@@ -149,7 +151,7 @@ static void server_flush_client(Client *c) {
 	size_t len = queue_len(&c->out);
 	if (!queue_flush(&c->out, c->socket)) {
 		debug("server-send: FAILED\n");
-		c->state = STATE_DISCONNECTED;
+		c->disconnected = true;
 	} else if (queue_len(&c->out) < len) {
 		c->progress = now_ms();
 	}
@@ -162,12 +164,12 @@ static void server_send_packet(Client *c, Packet *pkt) {
 	if (queue_add(&c->out, (char *)pkt, packet_size(pkt)))
 		server_flush_client(c);
 	else
-		c->state = STATE_DISCONNECTED;
+		c->disconnected = true;
 }
 
 static void server_send_data(Client *c, uint32_t type, const char *buf, size_t len) {
 	Packet pkt = { .type = type };
-	while (len > 0 && c->state != STATE_DISCONNECTED) {
+	while (len > 0 && !c->disconnected) {
 		size_t n = len < sizeof(pkt.u.msg) ? len : sizeof(pkt.u.msg);
 		memcpy(pkt.u.msg, buf, n);
 		pkt.len = n;
@@ -255,7 +257,6 @@ static Client *server_accept_client(void) {
 	if (!c)
 		goto error;
 	c->socket = newfd;
-	c->state = STATE_CONNECTED;
 	c->next = server.clients;
 	server.clients = c;
 	server.read_pty = true;
@@ -356,12 +357,15 @@ static void server_mainloop(void) {
 				int64_t due = c->progress + CLIENT_STALL_TIMEOUT_MS;
 				congested = true;
 				if (now_ms() >= due)
-					c->state = STATE_DISCONNECTED;
+					c->disconnected = true;
 				wait = wait_until(wait, due);
 			}
-			if (c->state == STATE_DISCONNECTED)
+			if (c->disconnected)
 				wait = 0; /* removed below */
 		}
+		/* Output is not read before the first client connects. With the
+		 * replay it would get that output anyway, without (see
+		 * REPLAY_BUFFER_SIZE) it would be lost. */
 		if (server.running && server.read_pty && !congested)
 			FD_SET_MAX(server.pty, &readfds, fdmax);
 		if (queue_len(&server.input) > 0)
@@ -400,9 +404,9 @@ static void server_mainloop(void) {
 
 		for (Client **prev_next = &server.clients, *c = server.clients; c;) {
 			Packet *pkt = NULL;
-			if (c->state != STATE_DISCONNECTED && FD_ISSET(c->socket, &writefds))
+			if (!c->disconnected && FD_ISSET(c->socket, &writefds))
 				server_flush_client(c);
-			if (c->state != STATE_DISCONNECTED && FD_ISSET(c->socket, &readfds))
+			if (!c->disconnected && FD_ISSET(c->socket, &readfds))
 				pkt = server_recv_packet(c);
 			if (pkt) {
 				switch (pkt->type) {
@@ -414,7 +418,6 @@ static void server_mainloop(void) {
 					server_send_replay(c);
 					break;
 				case MSG_RESIZE:
-					c->state = STATE_ATTACHED;
 					if (c == server_primary_client())
 						server_resize(c, pkt);
 					c->need_redraw = false;
@@ -424,14 +427,14 @@ static void server_mainloop(void) {
 					exit_packet_delivered = true;
 					/* fall through */
 				case MSG_DETACH:
-					c->state = STATE_DISCONNECTED;
+					c->disconnected = true;
 					break;
 				default: /* ignore package */
 					break;
 				}
 			}
 
-			if (c->state == STATE_DISCONNECTED) {
+			if (c->disconnected) {
 				bool attached = c->replayed;
 				bool primary = (c == server_primary_client());
 				Client *t = c->next;

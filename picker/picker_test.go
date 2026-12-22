@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -200,6 +201,36 @@ func TestTitles(t *testing.T) {
 	}
 	if out.String() != "\x1b]2;vm:work\x07"+sessionEndReset {
 		t.Errorf("session title %q", out.String())
+	}
+}
+
+// The reset is written twice, in C and in Go: a mode added to one belongs in
+// the other too.
+func TestResetMatchesClient(t *testing.T) {
+	src, err := os.ReadFile("../client.c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the strings of a macro, which goes on while lines end with a backslash
+	macro := func(name string) string {
+		_, def, ok := strings.Cut(string(src), "#define "+name+" ")
+		if !ok {
+			t.Fatalf("no %s in client.c", name)
+		}
+		var b strings.Builder
+		for line := range strings.Lines(def) {
+			for _, m := range regexp.MustCompile(`"([^"]*)"`).FindAllStringSubmatch(line, -1) {
+				b.WriteString(strings.ReplaceAll(m[1], `\033`, "\x1b"))
+			}
+			if !strings.HasSuffix(line, "\\\n") {
+				break
+			}
+		}
+		return b.String()
+	}
+	want := strings.TrimPrefix(macro("TERMINAL_SETUP"), "\x1b[22;0t") + macro("TERMINAL_RESET_MODES")
+	if sessionEndReset != want {
+		t.Errorf("sessionEndReset is\n%q, client.c has\n%q", sessionEndReset, want)
 	}
 }
 

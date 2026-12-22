@@ -166,7 +166,9 @@ func openCommand(t target, shell string) *exec.Cmd {
 }
 
 // sessionEndReset puts the terminal back in its initial state when a
-// session command returns, as attach does (TERMINAL_SETUP in client.c):
+// session command returns, as attach does. It is essential (see titled),
+// and a copy of TERMINAL_SETUP in client.c without the title, which a test
+// compares:
 // kitty keyboard flags on both screens, the cursor saved and restored
 // with the main screen, then the modes a program may have set.
 const sessionEndReset = "\x1b[?1049h\x1b[<99u\x1b[=0;1u\x1b[?1049l" +

@@ -50,14 +50,13 @@
 #define ATTACH_DEFAULT_SHELL "/bin/sh"
 /* key to detach from a session */
 static const char KEY_DETACH = CTRL('\\');
-/* redraw key to send a SIGWINCH signal to underlying process
- * (set to 0 to disable the redraw key) */
-static const char KEY_REDRAW = 0;
 /* bytes of recent output kept by the server and replayed to a client when it
  * attaches, to restore its screen and scrollback (0 disables the replay) */
 #define REPLAY_BUFFER_SIZE (1024 * 1024)
 /* Where to place the "attach" directory storing all session socket files.
- * The first directory to succeed is used. */
+ * The first directory to succeed is used: if one stops being usable, the
+ * sessions in it are neither listed nor found until it is again. The "attach"
+ * is the name the program was started as, one renamed has its own sessions. */
 static struct Dir {
 	char *path;    /* fixed (absolute) path to a directory */
 	char *env;     /* environment variable to use if (set) */
@@ -121,13 +120,8 @@ struct Client {
 	PacketReader in;
 	Queue out;
 	int64_t progress; /* when the client last accepted output, see now_ms */
-	enum {
-		STATE_CONNECTED,
-		STATE_ATTACHED,
-		STATE_DETACHED,
-		STATE_DISCONNECTED,
-	} state;
-	bool need_resize;
+	bool disconnected; /* to be removed by the main loop */
+	bool need_resize;  /* only used by the client process */
 	bool replayed;    /* recorded output was sent, live output may follow */
 	bool skip_output; /* pty output of this iteration was part of the replay */
 	bool need_redraw; /* attached recently, force the application to redraw */
@@ -150,7 +144,7 @@ typedef struct {
 	const char *name;
 	const char *session_name;
 	char host[255];
-	bool read_pty;
+	bool read_pty;               /* a client has connected */
 	Replay replay;
 	bool resize_pending;         /* second step of a forced redraw */
 	struct winsize resize_ws;
@@ -441,6 +435,8 @@ static bool create_socket_dir(struct sockaddr_un *sockaddr) {
 	return false;
 }
 
+/* Also sets the environment variables the application finds: the server
+ * inherits them from the client which creates the session. */
 static bool set_socket_name(struct sockaddr_un *sockaddr, const char *name) {
 	const size_t maxlen = sizeof(sockaddr->sun_path);
 

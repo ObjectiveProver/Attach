@@ -65,7 +65,10 @@ static Packet *client_recv_packet(void) {
 	return NULL;
 }
 
-/* Undo what the application may have changed in the terminal, so the shell
+/* Essential, and kept in sync with two copies: sessionEndReset in
+ * picker/hosts.go, compared by its tests, and testsuite.sh.
+ *
+ * Undo what the application may have changed in the terminal, so the shell
  * the client returns to is not left with e.g. the kitty keyboard protocol or
  * mouse reporting enabled. Kitty keyboard flags are kept per screen, so they
  * are reset on both sides of leaving the alternate screen. Leaving it when
@@ -123,7 +126,10 @@ static TermModes client_modes;
 static size_t client_parse_csi(const char *buf, size_t len, unsigned int params[3][2],
                                int *nparams, char *prefix, char *final);
 
-/* Asks the terminal for the cursor position and its device attributes, and
+/* Essential, as without it the shell gets the answers and reports below as
+ * if they were typed.
+ *
+ * Asks the terminal for the cursor position and its device attributes, and
  * reads its input until the answer to the latter. Terminals answer in order,
  * so this also consumes replies to queries the application made, and mouse
  * or focus reports sent before TERMINAL_RESET took effect, which would
@@ -372,13 +378,7 @@ static int client_mainloop(void) {
 	client.need_resize = true;
 	memset(&client_vt, 0, sizeof client_vt);
 	modes_init(&client_modes);
-	/* the flags field is no longer used, it is sent empty so that servers
-	 * started by older versions read no stale flags */
-	Packet pkt = {
-		.type = MSG_ATTACH,
-		.u.i = 0,
-		.len = sizeof(pkt.u.i),
-	};
+	Packet pkt = { .type = MSG_ATTACH, .len = 0 };
 	client_send_packet(&pkt);
 
 	bool stdin_eof = false;
@@ -457,9 +457,7 @@ static int client_mainloop(void) {
 				debug("client-stdin: %c\n", pkt.u.msg[0]);
 				pkt.len = len;
 				ssize_t detach;
-				if (KEY_REDRAW && pkt.u.msg[0] == KEY_REDRAW) {
-					client.need_resize = true;
-				} else if ((detach = client_find_detach_key(pkt.u.msg, len)) != -1) {
+				if ((detach = client_find_detach_key(pkt.u.msg, len)) != -1) {
 					if (detach > 0) {
 						pkt.len = detach;
 						client_send_packet(&pkt);
