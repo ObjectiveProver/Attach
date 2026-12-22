@@ -389,7 +389,7 @@ func TestMemory(t *testing.T) {
 		t.Fatal("hosts before any were added")
 	}
 	for _, h := range []string{"vm", "box", "vm", "user@new.lan"} {
-		if err := r.add(h); err != nil {
+		if _, err := r.add(h); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -455,5 +455,18 @@ func TestOpenRemembers(t *testing.T) {
 	m = listed(m, "typo", errors.New("ssh failed"))
 	if len(m.hosts) != 3 || remembered(m) != "new" {
 		t.Errorf("unreachable: hosts %v, remembered %q", m.hosts, remembered(m))
+	}
+	if !strings.Contains(m.hint(), "typo: ssh failed, not kept") {
+		t.Errorf("hint %q", m.hint())
+	}
+
+	// unless another picker has remembered it since this one started
+	m = testModel("new:x")
+	m.memory = memory{path}
+	m.open(false)
+	m = back(m, "new", nil)
+	m = listed(m, "new", errors.New("ssh failed"))
+	if len(m.hosts) != 4 || remembered(m) != "new" {
+		t.Errorf("remembered elsewhere: hosts %v, remembered %q", m.hosts, remembered(m))
 	}
 }

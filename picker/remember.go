@@ -53,24 +53,24 @@ func (r memory) load() []string {
 	return hosts
 }
 
-// add remembers host. It appends, so pickers in other tabs adding at the
-// same time don't lose each other's hosts.
-func (r memory) add(host string) error {
+// add remembers host, and tells if it wasn't yet. It appends, so pickers in
+// other tabs adding at the same time don't lose each other's hosts.
+func (r memory) add(host string) (added bool, err error) {
 	if r.path == "" || slices.Contains(r.load(), host) {
-		return nil
+		return false, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(r.path), 0o755); err != nil {
-		return err
+		return false, err
 	}
 	f, err := os.OpenFile(r.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = f.WriteString(host + "\n")
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	return err
+	return err == nil, err
 }
 
 // forget removes host, replacing the file at once so that a picker

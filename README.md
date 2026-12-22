@@ -218,7 +218,7 @@ empty otherwise (macOS).
 
 Every host you open a session on is remembered, in
 `~/.local/state/attach-picker/hosts` (or under `$XDG_STATE_HOME`), and
-listed with its sessions in every picker from then on: in other tabs
+listed with its sessions in every picker from then on: in new tabs
 right away, and in the same one when you detach or the session ends. A
 host that can't be listed when you come back from its first session (a
 typo, say) isn't kept. To forget a host, delete its line from that file.

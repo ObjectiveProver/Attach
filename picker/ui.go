@@ -440,11 +440,13 @@ func (m *model) addHost(host string) {
 	if m.hostIndex(host) >= 0 {
 		return
 	}
-	// listed by the next round, when the session returns
-	m.hosts = append(m.hosts, hostEntry{name: host, state: hostLoading, unconfirmed: true})
-	if err := m.memory.add(host); err != nil {
+	added, err := m.memory.add(host)
+	if err != nil {
 		m.status = "can't remember " + host + ": " + err.Error()
 	}
+	// listed by the next round, when the session returns; one another
+	// picker added since this one started was confirmed there
+	m.hosts = append(m.hosts, hostEntry{name: host, state: hostLoading, unconfirmed: added})
 }
 
 func (m model) hostIndex(host string) int {
@@ -470,6 +472,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// opened once, never reached: not kept
 			m.hosts = slices.Delete(m.hosts, i, i+1)
 			m.memory.forget(msg.host)
+			if m.status == "" {
+				m.status = fmt.Sprintf("%s: %v, not kept in the list", msg.host, msg.err)
+			}
 		case msg.err != nil:
 			h.state, h.err, h.sessions = hostFailed, msg.err.Error(), nil
 		default:
