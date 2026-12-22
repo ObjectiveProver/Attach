@@ -189,6 +189,10 @@ run_test_detached "exit-status" "./exit-status.sh"
 
 rm ./exit-status.sh
 
+# a parameter too large for an int must crash neither the client nor, once
+# the sequence leaves the 1 MiB replay buffer, the server
+run_test_attached "huge-parameter" "printf '\\033[<3294967296u\\033[=1u'; awk 'BEGIN {for(i=1;i<=300000;i++) print i}'"
+
 cat > long-running.sh <<-EOT
 	#!/bin/sh
 	echo Start

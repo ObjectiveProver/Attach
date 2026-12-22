@@ -241,7 +241,10 @@ static char csi_intermediate(const char *s, size_t len) {
 	return len > 3 && s[len-2] >= 0x20 && s[len-2] <= 0x2f ? s[len-2] : 0;
 }
 
-/* parameters of a CSI sequence, sub parameters ignored, missing ones are 0 */
+/* parameters of a CSI sequence, sub parameters ignored, missing ones are 0.
+ * Any program (or a binary file shown by accident) can print any number of
+ * digits: values stop growing long before they overflow, as a negative one
+ * would index outside of the kitty keyboard stack. */
 static int csi_params(const char *s, size_t len, int *params, int max) {
 	const char *p = s + 2, *end = s + len - 1;
 	int n = 0;
@@ -251,8 +254,10 @@ static int csi_params(const char *s, size_t len, int *params, int max) {
 		return 0;
 	while (p < end && n < max) {
 		int v = 0;
-		while (p < end && *p >= '0' && *p <= '9')
-			v = v * 10 + (*p++ - '0');
+		for (; p < end && *p >= '0' && *p <= '9'; p++) {
+			if (v < 100000)
+				v = v * 10 + (*p - '0');
+		}
 		params[n++] = v;
 		while (p < end && *p != ';')
 			p++;
