@@ -87,16 +87,59 @@ debug: *.c
 
 # needs a terminal whose input stays open (see testsuite.sh), sessions are
 # kept apart from the real ones; the picker's tests need Go
-test: ${BIN} test-picker
+test: ${BIN} test-picker test-corpus
 	@dir=$$(mktemp -d) && ATTACH_SOCKET_DIR=$$dir ./testsuite.sh ./${BIN}; \
 		status=$$?; rm -rf "$$dir"; exit $$status
 
 test-picker:
 	${GO} -C picker test ./...
 
+# Fuzzing of the parsers, see fuzz/fuzz.c: each target runs for FUZZ_TIME
+# seconds, all at once with FUZZ_WORKERS processes each. Needs clang. Inputs
+# that break something are left in fuzz/out as crash-*. Function names are not
+# looked up online, which can stop a fuzzer for its whole time.
+FUZZ_TARGETS = scanner replay input packets
+FUZZ_TIME ?= 60
+FUZZ_WORKERS ?= 2
+CLANG ?= clang
+CFLAGS_FUZZ = -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined
+
+fuzz/out/%: fuzz/fuzz.c *.c
+	@mkdir -p $(@D)
+	${CLANG} ${CFLAGS_STD} ${CFLAGS_FUZZ} -fsanitize=fuzzer -DTARGET=fuzz_$* $< -o $@ -lutil
+
+fuzz: $(addprefix fuzz/out/,${FUZZ_TARGETS})
+	@rm -f fuzz/out/crash-*
+	@echo "fuzzing for ${FUZZ_TIME} seconds"
+	@export DEBUGINFOD_URLS=; for t in ${FUZZ_TARGETS}; do \
+		mkdir -p fuzz/out/found-$$t; \
+		for w in $$(seq ${FUZZ_WORKERS}); do \
+			fuzz/out/$$t -max_total_time=${FUZZ_TIME} -max_len=4096 -timeout=5 \
+				-rss_limit_mb=1024 -dict=fuzz/dict -print_final_stats=1 \
+				-artifact_prefix=fuzz/out/crash-$$t- \
+				fuzz/out/found-$$t fuzz/corpus/$$t > fuzz/out/$$t-$$w.log 2>&1 || \
+				echo "$$t failed, see fuzz/out/$$t-$$w.log" > fuzz/out/crash-$$t-$$w.txt & \
+		done; \
+	done; wait
+	@for t in ${FUZZ_TARGETS}; do \
+		echo "$$t: $$(cat fuzz/out/$$t-*.log | awk '/number_of_executed_units/ {n += $$2} END {print n+0}') runs"; done
+	@! cat fuzz/out/crash-*.txt 2>/dev/null
+
+# adds what fuzzing found that reaches new code to the inputs kept
+fuzz-corpus: $(addprefix fuzz/out/,${FUZZ_TARGETS})
+	@for t in ${FUZZ_TARGETS}; do mkdir -p fuzz/out/found-$$t fuzz/corpus/$$t; \
+		DEBUGINFOD_URLS= fuzz/out/$$t -merge=1 -use_counters=0 -max_len=4096 fuzz/corpus/$$t fuzz/out/found-$$t 2>&1 | tail -n 1; done
+
+# runs the inputs kept once, without clang
+test-corpus: fuzz/fuzz.c *.c
+	@mkdir -p fuzz/out
+	@${CC} ${CFLAGS_STD} ${CFLAGS_FUZZ} fuzz/fuzz.c -o fuzz/out/corpus -lutil
+	@fuzz/out/corpus fuzz/corpus
+
 clean:
 	@echo cleaning
 	@rm -f attach attach-*.tar.gz
+	@rm -rf fuzz/out
 
 dist: clean
 	@echo creating dist tarball
@@ -177,4 +220,4 @@ uninstall:
 	@echo removing zsh completion file from ${DESTDIR}${SHAREDIR}/zsh/site-functions
 	@rm -f ${DESTDIR}${SHAREDIR}/zsh/site-functions/_attach
 
-.PHONY: all static build picker clean debug test test-picker dist checkdest install installdirs uninstall
+.PHONY: all static build picker clean debug test test-picker test-corpus fuzz fuzz-corpus dist checkdest install installdirs uninstall

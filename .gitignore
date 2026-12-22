@@ -1,4 +1,5 @@
 /attach
+/fuzz/out/
 /attach-*.tar.gz
 *.css
 *.gcda
