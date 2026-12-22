@@ -1,21 +1,21 @@
 # Attach
 
-Keep programs running in a terminal after you close it or lose the
-connection, and come back to them exactly where you left off.
+Keep programs running in a terminal after it is closed or its connection is
+lost, and come back to them exactly where they were left.
 
 ```
-$ attach work             # start a session called "work" with your shell
+$ attach work             # start a session called "work" running $SHELL
   ... run something long, then press Ctrl+\ to detach ...
 $ attach                  # list sessions
 $ attach work             # pick it up again, screen and all
 ```
 
-Attach is for the case where you SSH into a machine, start something that
-takes a while (Claude Code, a build, a REPL, a log tail) and want it to
-survive the laptop going to sleep or the Wi-Fi dropping. It does that one
-job: unlike tmux or screen it has no windows, panes, status bar or prefix
-key. Your terminal stays your terminal, so its own tabs, splits, scrollback,
-search and copy and paste keep working as usual.
+Attach is for programs that are started over SSH, take a while (Claude Code,
+a build, a REPL, a log tail) and have to survive the laptop going to sleep or
+the Wi-Fi dropping. It does that one job: unlike tmux or screen it has no
+windows, panes, status bar or prefix key. The terminal stays as it is, so its
+own tabs, splits, scrollback, search and copy and paste keep working as
+usual.
 
 It is a fork of [abduco](https://github.com/martanne/abduco) by Marc André
 Tanner, with these changes:
@@ -24,20 +24,20 @@ Tanner, with these changes:
   the terminal to the kitty keyboard protocol, which sends Ctrl+\ as an
   escape sequence. Attach recognises it (and xterm's modifyOtherKeys form)
   instead of only the plain byte, and never inside pasted text.
-- **The screen comes back on reattach.** The server keeps the last 1 MiB
-  of output and replays it, instead of leaving a blank screen until you
-  press Ctrl+L. Terminal modes the program had set (bracketed paste, mouse,
+- **The screen comes back on reattach.** The server keeps the last 1 MiB of
+  output and replays it, instead of leaving a blank screen until Ctrl+L is
+  pressed. Terminal modes the program had set (bracketed paste, mouse,
   keyboard protocol, alternate screen) are restored too. The bell,
   notifications and clipboard changes are not repeated.
-- **Scrollback works.** Sessions use the terminal's normal screen, so you
-  can scroll up through their output.
-- **Your terminal is left clean on detach.** Modes the program enabled are
-  switched off again, so the shell you return to doesn't receive garbled
-  keys, and the window title from before attaching comes back (in
+- **Scrollback works.** Sessions use the terminal's normal screen, so
+  scrolling up shows their earlier output.
+- **The terminal is left clean on detach.** Modes the program enabled are
+  switched off again, so the shell that was there before doesn't receive
+  garbled keys, and the window title from before attaching comes back (in
   terminals with a title stack, such as xterm). The same reset is done on
-  attach, for a terminal whose last client lost its connection and never
-  got to do it.
-- **It starts your shell** when no command is given.
+  attach, for a terminal whose last client lost its connection and never got
+  to do it.
+- **It starts the user's shell** when no command is given.
 - **One static binary** that runs on any x86-64 Linux, nothing to install
   with it.
 - **A session picker** for opening a terminal straight into a session,
@@ -55,10 +55,10 @@ Attach comes as two ready to use files, and installing means copying them:
 
 - `bin/attach`, the program, goes on every machine where sessions run. It
   is a static binary for x86-64 Linux that doesn't depend on any library.
-- `attach-picker`, the optional [session picker](#session-picker), goes
-  on the machine where your terminal app runs. It is a self-contained
-  binary too, in a folder for each platform: `bin/darwin-arm64/` for
-  Apple Silicon Macs, `bin/linux-amd64/` for x86-64 Linux.
+- `attach-picker`, the optional [session picker](#session-picker), goes on
+  the machine where the terminal app runs. It is a self-contained binary too,
+  in a folder for each platform: `bin/darwin-arm64/` for Apple Silicon Macs,
+  `bin/linux-amd64/` for x86-64 Linux.
 
 ```
 # Install `attach` binary
@@ -85,15 +85,15 @@ Check it with `attach -v`. For other CPU architectures (e.g. arm64) build
 it on such a machine, see [Build](#build).
 
 For convenience, on Linux `sudo make install` copies both files to
-`/usr/local/bin` and adds the manual page (`man attach`), plus zsh
-completion when zsh is your login shell; `make install PREFIX=$HOME/.local`
-installs for your user only, without `sudo`. On a Mac `make install`, without
-`sudo`, copies only the picker, to `~/.local/bin`: `attach` itself runs only
-on Linux. It only copies, it never compiles anything, asks before replacing
-files that are already installed, and warns when another copy earlier in
-your `PATH` would run instead. It refuses `sudo` with a folder in your home,
-which would leave files there that belong to root. `make uninstall` removes
-everything again.
+`/usr/local/bin` and adds the manual page (`man attach`), plus zsh completion
+when zsh is the user's login shell; `make install PREFIX=$HOME/.local`
+installs for the current user only, without `sudo`. On a Mac `make install`,
+without `sudo`, copies only the picker, to `~/.local/bin`: `attach` itself
+runs only on Linux. It only copies, it never compiles anything, asks before
+replacing files that are already installed, and warns when another copy
+earlier in `PATH` would run instead. It refuses `sudo` with a folder in the
+user's home, which would leave files there that belong to root.
+`make uninstall` removes everything again.
 
 ## Use
 
@@ -103,11 +103,11 @@ everything again.
 | `attach name [command]` | Attach to a session, or create it if there is none |
 | Ctrl+\ | Detach, the session keeps running |
 
-Without a command a session runs `$ATTACH_CMD` if it is set, else your
-`$SHELL`. To run a program directly: `attach claude claude`. The command
-is only used when the session is created. Use `attach -- name` for a name
-that starts with `-`. Attaching to a session from inside itself is refused,
-as it would show its own output without end.
+Without a command a session runs `$ATTACH_CMD` if it is set, else `$SHELL`.
+To run a program directly: `attach claude claude`. The command is only used
+when the session is created. Use `attach -- name` for a name that starts with
+`-`. Attaching to a session from inside itself is refused, as it would show
+its own output without end.
 
 The session list looks like this:
 
@@ -127,26 +127,26 @@ Inside a session, `$ATTACH_SESSION` holds its name. `man attach` has the
 details.
 
 If a client takes no output at all, because its connection was lost and
-nobody noticed yet, a program that keeps writing waits for it for 10
-seconds, then the client is disconnected and the program goes on. You can
-attach from elsewhere at any time. Likewise, pasting a lot into a program
-that isn't reading holds up neither the session nor Ctrl+\ (up to about
-1 MiB, past that the paste waits in your terminal and so does the key).
+nobody noticed yet, a program that keeps writing waits for it for 10 seconds,
+then the client is disconnected and the program goes on. Attaching from
+elsewhere works at any time. Likewise, pasting a lot into a program that
+isn't reading holds up neither the session nor Ctrl+\ (up to about 1 MiB,
+past that the paste waits in the terminal and so does the key).
 
 ### Things to Fix Later
 
-- When you reattach, the replay of earlier output is added to your
-  terminal's scrollback again, so long sessions appear there more than once.
-- If the window size changed while you were detached, replayed lines can
-  wrap differently until the program redraws.
-- A session survives the network dropping and you logging out (unless
+- On reattach, the replay of earlier output is added to the terminal's
+  scrollback again, so long sessions appear there more than once.
+- If the window size changed while detached, replayed lines can wrap
+  differently until the program redraws.
+- A session survives the network dropping and its user logging out (unless
   systemd is set to kill a user's processes on logout, `KillUserProcesses`),
   but not the machine rebooting.
 
 ## Session picker
 
-`attach-picker` opens every new terminal window straight into a list of
-your sessions, across several machines:
+`attach-picker` opens every new terminal window straight into a list of the
+sessions on several machines:
 
 ```
  ❯ filter, or type host:name, host or :name
@@ -176,14 +176,14 @@ the line under it always says what Enter will open.
 - To **open another**, type `host:name` and press Enter; it's created if
   needed. A bare `host` (or `host:`) opens that host's `main` session, and
   `:name` goes to the first host in the list. The host can be any SSH
-  destination, listed or not; once you open a session there it is listed
-  from then on (see below).
+  destination, listed or not; once a session has been opened there it is
+  listed from then on (see below).
 - Enter picks a highlighted match first, except for a host typed in full:
   a listed one, an alias from `~/.ssh/config` (a `Host` entry with its
   own `HostName`), or a name that resolves (`/etc/hosts`, DNS, Tailscale's
   MagicDNS...). For any other host that matches a listed session, such as
   one only reachable through a jump host, end it with `:`, e.g. `box.lan:`.
-- **Ctrl+O** opens exactly what you typed, to create a session whose name
+- **Ctrl+O** opens exactly what was typed, to create a session whose name
   matches another: with `box:work` in the list, `box:wor` and Enter opens
   `box:work`, and Ctrl+O creates `box:wor`.
 - Pressed before the hosts have answered, Enter waits for them if what it
@@ -192,56 +192,53 @@ the line under it always says what Enter will open.
   a new `host:name`.
 - **Up/Down** (or Ctrl+P/Ctrl+N) and Page Up/Down move, **Ctrl+R** asks
   the hosts again.
-- **Detaching** brings the list back, so the window stays open. The
-  window or tab title follows: it is `attach` while the list is shown,
-  and `host:name` in a session until a program there (such as your
-  shell's prompt) sets its own.
-- **Esc** (or Ctrl+C) gives you a normal shell instead.
+- **Detaching** brings the list back, so the window stays open. The window or
+  tab title follows: it is `attach` while the list is shown, and `host:name`
+  in a session until a program there (such as the shell's prompt) sets its
+  own.
+- **Esc** (or Ctrl+C) starts a normal shell instead.
 
-The picker runs on the machine where your terminal app runs (macOS on
-Apple Silicon, or x86-64 Linux) and reaches the others over SSH. It
-needs:
+The picker runs on the machine where the terminal app runs (macOS on Apple
+Silicon, or x86-64 Linux) and reaches the others over SSH. It needs:
 
-- `attach` installed on the machines you open sessions on.
+- `attach` installed on the machines where the sessions run.
 - SSH logins with keys (no password prompts) to the remote machines.
 
-Copy the binary to your terminal's machine (see [Install](#install)),
-e.g. to `~/.local/bin/attach-picker`, and make it your terminal's startup
-command. It needs no configuration: what you type goes to `ssh` as is, so
-`my-server` or `my-server:work` connects just like `ssh my-server` would,
-aliases from `~/.ssh/config` included. The picker only uses your terminal
-theme's 16 colors, its default foreground and background, and bold or
-dim text, so it matches the theme and follows theme changes.
-Without hosts the list shows the
+Copy the binary to the terminal's machine (see [Install](#install)), e.g. to
+`~/.local/bin/attach-picker`, and make it the terminal's startup command. It
+needs no configuration: what is typed goes to `ssh` as is, so `my-server` or
+`my-server:work` connects just like `ssh my-server` would, aliases from
+`~/.ssh/config` included. The picker only uses the terminal theme's 16
+colors, its default foreground and background, and bold or dim text, so it
+matches the theme and follows theme changes. Without hosts the list shows the
 terminal's own machine as `local` if `attach` runs there (Linux), and is
 empty otherwise (macOS).
 
-Every host you open a session on is remembered, in
-`~/.local/state/attach-picker/hosts` (or under `$XDG_STATE_HOME`), and
-listed with its sessions in every picker from then on: in new tabs
-right away, and in the same one when you detach or the session ends. A
-host that can't be listed when you come back from its first session (a
-typo, say) isn't kept. To forget a host, delete its line from that file.
+Every host where a session is opened is remembered, in
+`~/.local/state/attach-picker/hosts` (or under `$XDG_STATE_HOME`), and listed
+with its sessions in every picker from then on: in new tabs right away, and
+in the same one after detaching or when the session ends. A host that can't
+be listed on return from its first session (a typo, say) isn't kept. To
+forget a host, delete its line from that file.
 
-To list machines before you've used them, or in a set order, pass them
-as arguments (`attach-picker my-server claude-vm`) or set
+To list machines before their first use, or in a set order, pass them as
+arguments (`attach-picker my-server claude-vm`) or set
 `ATTACH_HOSTS="my-server claude-vm"`; remembered hosts come after them.
-Ghostty doesn't start the picker through your shell, so `ATTACH_HOSTS`
-set in `~/.zshrc` doesn't reach it: put the hosts on the `command` line.
-Names are SSH destinations, and
-`local` is the terminal's machine (Linux only, as that's where `attach`
-runs). A host that doesn't connect within 3 seconds, asks for a password
-or doesn't have `attach` is shown as failed, and `:name` goes to the
-first host, in the order given, that answered. Sessions are started with
-a login shell (`$SHELL -l`) on the target machine. The `main` name used
-for a bare host is set at the top of `picker/main.go`.
+Ghostty doesn't start the picker through the shell, so `ATTACH_HOSTS` set in
+`~/.zshrc` doesn't reach it: put the hosts on the `command` line. Names are
+SSH destinations, and `local` is the terminal's machine (Linux only, as
+that's where `attach` runs). A host that doesn't connect within 3 seconds,
+asks for a password or doesn't have `attach` is shown as failed, and `:name`
+goes to the first host, in the order given, that answered. Sessions are
+started with a login shell (`$SHELL -l`) on the target machine. The `main`
+name used for a bare host is set at the top of `picker/main.go`.
 
 ### Ghostty
 
 Open Ghostty's config file (Cmd+, on macOS) and add:
 
 ```
-command = /Users/<you>/.local/bin/attach-picker
+command = /Users/<user>/.local/bin/attach-picker
 ```
 
 Then reload the config (Cmd+Shift+, on macOS) or restart Ghostty. Every
@@ -251,23 +248,21 @@ first window when Ghostty starts, and a plain shell in the others, use
 
 Things that matter here:
 
-- **Keep the name `attach-picker`.** Don't install the picker as
-  `attach`: the picker runs `attach` itself to list `local` sessions, and
-  it would end up running itself in a loop. (The picker detects this and
-  leaves `local` out, or, if you listed `local`, says so and gives you a
-  shell.)
-- **Use the full path.** Ghostty doesn't start the command through your
-  login shell, so `~` and your shell's `PATH` aren't available. The picker
-  itself adds `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`
-  to its `PATH` to find `attach` and `ssh`, and passes it on to the
-  shell Esc opens.
+- **Keep the name `attach-picker`.** Don't install the picker as `attach`:
+  the picker runs `attach` itself to list `local` sessions, and it would end
+  up running itself in a loop. (The picker detects this and leaves `local`
+  out, or, if `local` was listed explicitly, says so and starts a shell.)
+- **Use the full path.** Ghostty doesn't start the command through a login
+  shell, so `~` and the shell's `PATH` aren't available. The picker itself
+  adds `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` to its `PATH`
+  to find `attach` and `ssh`, and passes it on to the shell Esc opens.
 
 Other terminals have the same kind of setting, e.g. `shell` in kitty or
 `terminal.shell` in Alacritty.
 
 ## Build
 
-You need `make`, a C compiler and musl, e.g. on Debian or Ubuntu:
+Building needs `make`, a C compiler and musl, e.g. on Debian or Ubuntu:
 
 ```
 sudo apt install build-essential musl-tools

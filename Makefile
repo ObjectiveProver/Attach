@@ -9,7 +9,7 @@ STRIP ?= strip
 INSTALL ?= install
 
 # attach runs only on Linux: on macOS, where only the terminal runs, the
-# install is just the picker, for your user in ~/.local/bin (under sudo,
+# install is just the picker, for the user in ~/.local/bin (under sudo,
 # still the home of whoever ran sudo, which checkdest then refuses)
 OS := $(shell uname -s)
 ifeq (${OS},Darwin)
@@ -174,7 +174,7 @@ installdirs: checkdest
 # completion when zsh is the login shell; on macOS only the picker. Asks
 # once before replacing installed files, without a terminal (scripts,
 # packaging) they are replaced. Then warns when another copy that comes
-# first in PATH would run instead (not under sudo, whose PATH is not yours)
+# first in PATH would run instead (not under sudo, whose PATH is not the user's)
 install: installdirs
 	@if test -n "${INSTALL_ATTACH}"; then \
 		test -x ${BIN} || { echo "${BIN} is missing, run make first"; exit 1; }; \
@@ -213,8 +213,8 @@ install: installdirs
 	@test -z "${DESTDIR}" && test "$$(id -u)" != 0 || exit 0; \
 	for c in $(if ${INSTALL_ATTACH},attach) attach-picker; do \
 		f=${PREFIX}/bin/$$c; test -e "$$f" || continue; \
-		p=$$(command -v $$c) || { echo "note: ${PREFIX}/bin is not in your PATH"; continue; }; \
-		test "$$p" -ef "$$f" || echo "warning: $$p comes first in your PATH, it runs instead of $$f"; \
+		p=$$(command -v $$c) || { echo "note: ${PREFIX}/bin is not in PATH"; continue; }; \
+		test "$$p" -ef "$$f" || echo "warning: $$p comes first in PATH, it runs instead of $$f"; \
 	done
 
 uninstall:

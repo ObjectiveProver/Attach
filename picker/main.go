@@ -13,8 +13,8 @@
 //
 // Hosts are ssh destinations, "local" is this machine. Without arguments
 // $ATTACH_HOSTS is used, else this machine if attach runs here, else none:
-// then the list is empty and you type where to go. A host you open a
-// session on is remembered (see hostsFile) and listed after the given
+// then the list is empty and waits for a typed one. A host where a
+// session is opened is remembered (see hostsFile) and listed after the given
 // ones from then on, in every picker. Needs key based ssh
 // logins for remote hosts. Meant as a terminal's startup command, e.g.
 // for Ghostty:

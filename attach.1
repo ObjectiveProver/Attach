@@ -4,7 +4,7 @@
 .
 .Sh NAME
 .Nm attach
-.Nd keep terminal programs running after you disconnect
+.Nd keep terminal programs running after a disconnect
 .
 .Sh SYNOPSIS
 .Nm
@@ -176,7 +176,7 @@ to succeed is used):
 .
 .Sh EXAMPLES
 .
-Start a new session running your shell with
+Start a new session running the default shell with
 .Pp
 .Dl $ attach my-session
 .Pp
@@ -188,7 +188,7 @@ without any arguments and later reattach with
 .Pp
 .Dl $ attach my-session
 .Pp
-Alternatively, we can also explicitly specify the command to run.
+Alternatively, the command to run can be specified explicitly.
 .Pp
 .Dl $ attach my-session /bin/sh
 .
