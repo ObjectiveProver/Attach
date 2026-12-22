@@ -2,13 +2,40 @@ static void client_sigwinch_handler(int sig) {
 	client.need_resize = true;
 }
 
-static bool client_send_packet(Packet *pkt) {
-	print_packet("client-send:", pkt);
-	if (send_packet(server.socket, pkt))
+/* The server may not take input as fast as it comes, and must not be waited
+ * for: it may itself wait for this client to take output. Past this many
+ * queued bytes the terminal is not read. */
+#define CLIENT_INPUT_QUEUE_MAX (64 * 1024)
+/* how long after the detach key the input typed before it may take to reach
+ * the server */
+#define CLIENT_DETACH_TIMEOUT_MS 1000
+
+static bool client_flush(void) {
+	if (queue_flush(&client.out, server.socket))
 		return true;
-	debug("FAILED\n");
+	debug("client-send: FAILED\n");
 	server.running = false;
 	return false;
+}
+
+/* sends pkt, or queues what the server does not accept yet */
+static bool client_send_packet(Packet *pkt) {
+	print_packet("client-send:", pkt);
+	if (queue_add(&client.out, (char *)pkt, packet_size(pkt)))
+		return client_flush();
+	server.running = false;
+	return false;
+}
+
+/* waits until all is sent, but not beyond the time due, see now_ms */
+static void client_drain_queue(int64_t due) {
+	while (server.running && queue_len(&client.out) > 0) {
+		int64_t left = due - now_ms();
+		struct pollfd pfd = { .fd = server.socket, .events = POLLOUT };
+		if (left <= 0 || (poll(&pfd, 1, left) == -1 && errno != EINTR))
+			break;
+		client_flush();
+	}
 }
 
 /* Returns the next packet, valid until the next call, or NULL if it is not
@@ -314,11 +341,22 @@ static int client_mainloop(void) {
 	};
 	client_send_packet(&pkt);
 
+	bool stdin_eof = false;
+
 	while (server.running) {
-		fd_set fds;
+		/* all input was sent and there is no more: detach, but leave
+		 * the session running */
+		if (stdin_eof && queue_len(&client.out) == 0)
+			return -1;
+
+		fd_set fds, writefds;
 		FD_ZERO(&fds);
-		FD_SET(STDIN_FILENO, &fds);
+		FD_ZERO(&writefds);
+		if (!stdin_eof && queue_len(&client.out) <= CLIENT_INPUT_QUEUE_MAX)
+			FD_SET(STDIN_FILENO, &fds);
 		FD_SET(server.socket, &fds);
+		if (queue_len(&client.out) > 0)
+			FD_SET(server.socket, &writefds);
 
 		if (client.need_resize) {
 			struct winsize ws;
@@ -333,11 +371,14 @@ static int client_mainloop(void) {
 			}
 		}
 
-		if (pselect(server.socket+1, &fds, NULL, NULL, NULL, &emptyset) == -1) {
+		if (pselect(server.socket+1, &fds, &writefds, NULL, NULL, &emptyset) == -1) {
 			if (errno == EINTR)
 				continue;
 			die("client-mainloop");
 		}
+
+		if (FD_ISSET(server.socket, &writefds))
+			client_flush();
 
 		if (FD_ISSET(server.socket, &fds)) {
 			Packet *pkt = client_recv_packet();
@@ -354,6 +395,7 @@ static int client_mainloop(void) {
 					break;
 				case MSG_EXIT:
 					client_send_packet(pkt);
+					client_drain_queue(now_ms() + CLIENT_DETACH_TIMEOUT_MS);
 					close(server.socket);
 					return pkt->u.i;
 				}
@@ -379,6 +421,7 @@ static int client_mainloop(void) {
 					pkt.type = MSG_DETACH;
 					pkt.len = 0;
 					client_send_packet(&pkt);
+					client_drain_queue(now_ms() + CLIENT_DETACH_TIMEOUT_MS);
 					close(server.socket);
 					return -1;
 				} else {
@@ -386,7 +429,7 @@ static int client_mainloop(void) {
 				}
 			} else if (len == 0) {
 				debug("client-stdin: EOF\n");
-				return -1;
+				stdin_eof = true;
 			}
 		}
 	}

@@ -11,6 +11,12 @@
 #define CLIENT_QUEUE_MAX (64 * 1024)
 #define CLIENT_STALL_TIMEOUT_MS 10000
 
+/* An application may not read its input for a while either, or never: what
+ * clients send is queued, and past INPUT_QUEUE_MAX clients are not read. A
+ * paste is then held back in the client, whose detach key works as long as
+ * it has read all that was typed before. */
+#define INPUT_QUEUE_MAX (1024 * 1024)
+
 #define FD_SET_MAX(fd, set, maxfd) do { \
 		FD_SET(fd, set);        \
 		if (fd > maxfd)         \
@@ -72,11 +78,11 @@ static int server_create_socket(const char *name) {
 	return fd;
 }
 
-static int server_set_socket_non_blocking(int sock) {
+static int set_non_blocking(int fd) {
 	int flags;
-	if ((flags = fcntl(sock, F_GETFL, 0)) == -1)
+	if ((flags = fcntl(fd, F_GETFL, 0)) == -1)
 		flags = 0;
-    	return fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+	return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
 static bool server_read_pty(Packet *pkt) {
@@ -92,14 +98,18 @@ static bool server_read_pty(Packet *pkt) {
 	return len > 0;
 }
 
-static bool server_write_pty(Packet *pkt) {
-	print_packet("server-write-pty:", pkt);
-	size_t size = pkt->len;
-	if (write_all(server.pty, pkt->u.msg, size) == size)
-		return true;
-	debug("FAILED\n");
+static void server_flush_input(void) {
+	if (queue_flush(&server.input, server.pty))
+		return;
+	debug("server-write-pty: FAILED\n");
 	server.running = false;
-	return false;
+}
+
+static void server_write_pty(Packet *pkt) {
+	print_packet("server-write-pty:", pkt);
+	/* without memory the input is lost, but not the session */
+	if (server.running && queue_add(&server.input, pkt->u.msg, pkt->len))
+		server_flush_input();
 }
 
 /* the next packet, valid until the next call, NULL if there is none */
@@ -222,7 +232,7 @@ static void server_sigterm_handler(int sig) {
 
 static Client *server_accept_client(void) {
 	int newfd = accept(server.socket, NULL, NULL);
-	if (newfd == -1 || server_set_socket_non_blocking(newfd) == -1)
+	if (newfd == -1 || set_non_blocking(newfd) == -1)
 		goto error;
 	Client *c = client_malloc(newfd);
 	if (!c)
@@ -310,12 +320,15 @@ static void server_mainloop(void) {
 
 		server_finish_resize();
 		server_send_exit_status();
+		if (!server.running)
+			queue_clear(&server.input); /* nobody left to read it */
 
 		FD_ZERO(&readfds);
 		FD_ZERO(&writefds);
 		FD_SET_MAX(server.socket, &readfds, fdmax);
 		for (Client *c = server.clients; c; c = c->next) {
-			FD_SET_MAX(c->socket, &readfds, fdmax);
+			if (queue_len(&server.input) <= INPUT_QUEUE_MAX)
+				FD_SET_MAX(c->socket, &readfds, fdmax);
 			if (queue_len(&c->out) > 0)
 				FD_SET_MAX(c->socket, &writefds, fdmax);
 			if (queue_len(&c->out) > CLIENT_QUEUE_MAX) {
@@ -330,6 +343,8 @@ static void server_mainloop(void) {
 		}
 		if (server.running && server.read_pty && !congested)
 			FD_SET_MAX(server.pty, &readfds, fdmax);
+		if (queue_len(&server.input) > 0)
+			FD_SET_MAX(server.pty, &writefds, fdmax);
 		if (server.resize_pending)
 			wait = wait_until(wait, server.resize_due);
 
@@ -346,6 +361,8 @@ static void server_mainloop(void) {
 		if (FD_ISSET(server.socket, &readfds))
 			server_accept_client();
 
+		if (FD_ISSET(server.pty, &writefds))
+			server_flush_input();
 		if (FD_ISSET(server.pty, &readfds))
 			pty_data = server_read_pty(&pty_packet);
 		if (pty_data)

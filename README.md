@@ -128,7 +128,9 @@ details.
 If a client takes no output at all, because its connection was lost and
 nobody noticed yet, a program that keeps writing waits for it for 10
 seconds, then the client is disconnected and the program goes on. You can
-attach from elsewhere at any time.
+attach from elsewhere at any time. Likewise, pasting a lot into a program
+that isn't reading holds up neither the session nor Ctrl+\ (up to about
+1 MiB, past that the paste waits in your terminal and so does the key).
 
 ### Things to Fix Later
 

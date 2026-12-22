@@ -138,8 +138,8 @@ struct Client {
 typedef struct {
 	Client *clients;
 	int socket;
-	Packet pty_output;
 	int pty;
+	Queue input; /* for the application, which may not be reading it */
 	int exit_status;
 	struct termios term;
 	struct winsize winsize;
@@ -216,13 +216,6 @@ static ssize_t read_all(int fd, char *buf, size_t len) {
 		len -= res;
 	}
 	return ret;
-}
-
-static bool send_packet(int socket, Packet *pkt) {
-	size_t size = packet_size(pkt);
-	if (size > sizeof(*pkt))
-		return false;
-	return write_all(socket, (char *)pkt, size) == size;
 }
 
 /* Reads the next packet, or as much of it as there is. On a blocking socket
@@ -558,6 +551,8 @@ static bool create_session(const char *name, char * const argv[]) {
 				if (read_all(server_pipe[0], errormsg, sizeof(errormsg)) > 0)
 					_exit(EXIT_FAILURE);
 				close(server_pipe[0]);
+				if (set_non_blocking(server.pty) == -1)
+					_exit(EXIT_FAILURE);
 				server_mainloop();
 				break;
 			}
@@ -599,7 +594,7 @@ static bool attach_session(const char *name) {
 		close(server.socket);
 	if ((server.socket = session_connect(name)) == -1)
 		return false;
-	if (server_set_socket_non_blocking(server.socket) == -1)
+	if (set_non_blocking(server.socket) == -1)
 		return false;
 
 	struct sigaction sa;

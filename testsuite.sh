@@ -248,6 +248,34 @@ run_test_stalled_client() {
 
 run_test_stalled_client "stalled-client"
 
+# $1 => session-name
+# A program which does not read what is pasted must not keep the session from
+# answering others, and gets all of it once it reads.
+run_test_large_paste() {
+	check_environment || return 1;
+
+	local name="$1"
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo -n "Running test large paste: $name "
+	{ sleep 1; head -c 600000 /dev/zero | tr '\0' x; } |
+		$ATTACH "$name" sh -c "stty raw -echo; sleep 4; head -c 600000 | wc -c > $name.count" > /dev/null 2>&1 &
+	sleep 2
+	timeout 2 $ATTACH > "$name.out" && grep -q "$name" "$name.out"
+	local listed=$?
+	timeout --foreground 10 $ATTACH "$name" > /dev/null 2>&1 < /dev/tty
+	if [ $? -eq 0 ] && [ $listed -eq 0 ] && [ "$(cat "$name.count")" -eq 600000 ]; then
+		rm "$name.out" "$name.count"
+		TESTS_OK=$((TESTS_OK + 1))
+		echo "OK"
+		return 0
+	else
+		echo "FAIL"
+		return 1
+	fi
+}
+
+run_test_large_paste "large-paste"
+
 cat > long-running.sh <<-EOT
 	#!/bin/sh
 	echo Start
