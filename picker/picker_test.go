@@ -280,6 +280,16 @@ func TestEnterWhileLoading(t *testing.T) {
 	}
 }
 
+// Pasted text filters the list as typed text does.
+func TestPaste(t *testing.T) {
+	m := testModel("")
+	tm, _ := m.Update(tea.PasteMsg{Content: "box:new"})
+	m = tm.(model)
+	if tg, err, _ := m.target(); err != nil || tg.String() != "box:new" {
+		t.Errorf("query %q opens %v %v", m.query(), tg, err)
+	}
+}
+
 // The picker titles the tab, and a session opened from it starts with
 // its own title, so a detached session's title doesn't stay. The
 // terminal is reset when the session command returns.

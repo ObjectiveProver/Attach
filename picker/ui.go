@@ -560,18 +560,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd := m.listAll()
 			return m, cmd
 		}
-		before := m.input.Value()
-		var cmd tea.Cmd
-		m.input, cmd = m.input.Update(msg)
-		if m.input.Value() != before {
-			m.rebuild(true)
-		}
-		return m, tea.Batch(cmd, m.checkSoon())
 	}
 
+	// keys typed, but also pasted text, which is another message
+	before := m.input.Value()
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
-	return m, cmd
+	if m.input.Value() == before {
+		return m, cmd
+	}
+	m.waiting = ""
+	m.rebuild(true)
+	return m, tea.Batch(cmd, m.checkSoon())
 }
 
 func (m model) View() tea.View {
