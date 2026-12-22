@@ -17,6 +17,14 @@
  * it has read all that was typed before. */
 #define INPUT_QUEUE_MAX (1024 * 1024)
 
+/* The session ends with its command, but a process that one left in the
+ * background may keep the pty open. What the command wrote last may still be
+ * on its way through the pty: it is read for at least EXIT_DRAIN_MS, then
+ * until there is nothing to read or, as the background process may write
+ * without end, more was read than the kernel buffers. */
+#define EXIT_DRAIN_MS 100
+#define EXIT_OUTPUT_MAX (128 * 1024)
+
 #define FD_SET_MAX(fd, set, maxfd) do { \
 		FD_SET(fd, set);        \
 		if (fd > maxfd)         \
@@ -319,6 +327,8 @@ static void server_mainloop(void) {
 
 		server_finish_resize();
 		server_send_exit_status();
+		if (server.exit_status != -1 && !server.exit_due)
+			server.exit_due = now_ms() + EXIT_DRAIN_MS;
 		if (!server.running)
 			queue_clear(&server.input); /* nobody left to read it */
 
@@ -344,6 +354,9 @@ static void server_mainloop(void) {
 			FD_SET_MAX(server.pty, &readfds, fdmax);
 		if (queue_len(&server.input) > 0)
 			FD_SET_MAX(server.pty, &writefds, fdmax);
+		bool ending = server.running && server.read_pty && !congested && server.exit_due;
+		if (ending)
+			wait = wait_until(wait, server.exit_due);
 		if (server.resize_pending)
 			wait = wait_until(wait, server.resize_due);
 
@@ -366,6 +379,12 @@ static void server_mainloop(void) {
 			pty_data = server_read_pty(&pty_packet);
 		if (pty_data)
 			replay_write(&server.replay, pty_packet.u.msg, pty_packet.len);
+		if (ending) {
+			if (pty_data)
+				server.exit_output += pty_packet.len;
+			if (now_ms() >= server.exit_due && (!pty_data || server.exit_output > EXIT_OUTPUT_MAX))
+				server.running = false;
+		}
 
 		for (Client **prev_next = &server.clients, *c = server.clients; c;) {
 			Packet *pkt = NULL;

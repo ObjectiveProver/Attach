@@ -297,6 +297,11 @@ run_test_status() {
 # a command killed by a signal does not look like a success
 run_test_status "killed" 'kill -KILL $$' 137
 
+# the session ends with its command, also when something in the background
+# keeps the terminal open, silent or writing without end
+run_test_output "background" "setsid sleep 40 & sleep 0.3; echo last words" "last words"
+run_test_output "background-output" "(trap '' HUP; exec timeout 40 yes) & sleep 0.3; exit 0" "y"
+
 cat > long-running.sh <<-EOT
 	#!/bin/sh
 	echo Start

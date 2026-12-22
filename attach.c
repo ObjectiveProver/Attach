@@ -140,7 +140,9 @@ typedef struct {
 	int socket;
 	int pty;
 	Queue input; /* for the application, which may not be reading it */
-	int exit_status;
+	int exit_status;             /* -1 while the application runs */
+	int64_t exit_due;            /* see EXIT_DRAIN_MS, 0 while it runs */
+	size_t exit_output;          /* output read since it ended */
 	struct termios term;
 	struct winsize winsize;
 	pid_t pid;
