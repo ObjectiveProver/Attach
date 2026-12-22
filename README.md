@@ -183,6 +183,8 @@ the line under it always says what Enter will open.
   own `HostName`), or a name that resolves (`/etc/hosts`, DNS, Tailscale's
   MagicDNS...). For any other host that matches a listed session, such as
   one only reachable through a jump host, end it with `:`, e.g. `box.lan:`.
+- Pressed before the hosts have answered, Enter waits for them if what it
+  opens depends on it. Any other key takes it back.
 - **Tab** copies the highlighted entry into the filter, to edit it into
   a new `host:name`.
 - **Up/Down** (or Ctrl+P/Ctrl+N) and Page Up/Down move, **Ctrl+R** asks

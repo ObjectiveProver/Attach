@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"slices"
@@ -139,7 +140,9 @@ func sshHostname(dest string) string {
 // resolver doesn't see all of these.
 func resolves(name string) bool {
 	if strings.Trim(name, "0123456789.") == "" {
-		return true
+		// an address has four numbers; getent takes fewer too, "1" for
+		// 0.0.0.1, but that is rather a session's name
+		return net.ParseIP(name) != nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

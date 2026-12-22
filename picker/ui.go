@@ -181,14 +181,18 @@ func (m model) loading() bool {
 }
 
 // defaultHost is the first host, in the order given, that runs attach:
-// :name goes there.
-func (m model) defaultHost() string {
+// :name goes there. It isn't known while one before it hasn't answered.
+func (m model) defaultHost() (host string, known bool) {
+	known = true
 	for _, h := range m.hosts {
-		if h.state == hostReady {
-			return h.name
+		switch h.state {
+		case hostReady:
+			return h.name, known
+		case hostLoading:
+			known = false
 		}
 	}
-	return ""
+	return "", known
 }
 
 func (m model) query() string { return strings.TrimSpace(m.input.Value()) }
@@ -333,16 +337,38 @@ func (m *model) scrollToCursor() {
 	m.offset = max(0, min(m.offset, len(m.rows)-h))
 }
 
-// target returns what Enter opens now, and whether that depends on a host
-// check of the query that hasn't answered yet.
-func (m model) target() (target, error, bool) {
+// pending is what has to answer before it's known what Enter opens.
+type pending int
+
+const (
+	pendingNothing pending = iota
+	pendingCheck           // the host check of the query
+	pendingHosts           // hosts still loading
+)
+
+// target returns what Enter opens now, unless something is pending.
+func (m model) target() (target, error, pending) {
 	q, pick := m.query(), m.selectedKey()
-	isHost, known := false, true
+	wait := pendingNothing
+	isHost := false
 	if needsHostCheck(q, pick) {
-		isHost, known = m.isHost[q]
+		known := false
+		if isHost, known = m.isHost[q]; !known {
+			wait = pendingCheck
+		}
 	}
-	t, err := choose(q, pick, isHost, m.defaultHost(), m.session)
-	return t, err, !known
+	host, hostKnown := m.defaultHost()
+	switch {
+	case strings.HasPrefix(q, ":") && (pick == "" || q == ":"):
+		if !hostKnown {
+			wait = pendingHosts
+		}
+	case q != "" && pick == "" && !strings.Contains(q, ":") && m.hostIndex(q) < 0 && m.loading():
+		// it may still match a session, rather than name a host
+		wait = pendingHosts
+	}
+	t, err := choose(q, pick, isHost, host, m.session)
+	return t, err, wait
 }
 
 // checkSoon schedules a host check of the query when the hint depends on
@@ -378,11 +404,11 @@ func (m *model) open() tea.Cmd {
 		return nil
 	}
 	m.waiting = ""
-	t, err, pending := m.target()
-	if pending {
+	t, err, wait := m.target()
+	if wait != pendingNothing {
 		q := m.query()
 		m.waiting = q
-		if m.checking[q] {
+		if wait == pendingHosts || m.checking[q] {
 			return nil
 		}
 		return m.checkNow(q)
@@ -446,6 +472,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			h.unconfirmed = false
 		}
 		m.rebuild(false)
+		if m.waiting != "" {
+			cmd := m.open()
+			return m, cmd
+		}
 		return m, m.checkSoon()
 
 	case spinner.TickMsg:
@@ -632,8 +662,8 @@ func (m model) hint() string {
 	if m.waiting != "" {
 		return " " + stDim.Render("looking up "+m.waiting+"…")
 	}
-	t, err, _ := m.target()
-	if errors.Is(err, errNothing) {
+	t, err, wait := m.target()
+	if errors.Is(err, errNothing) || wait == pendingHosts {
 		if m.loading() {
 			return " " + m.spinner.View() + stDim.Render(" asking hosts")
 		}

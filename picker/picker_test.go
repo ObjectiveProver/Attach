@@ -108,7 +108,9 @@ func TestIsHost(t *testing.T) {
 			}
 			return strings.ToUpper(d)
 		},
-		resolves: func(n string) bool { return n == "known.lan" },
+		resolves: func(n string) bool {
+			return n == "known.lan" || n[0] <= '9' && resolves(n)
+		},
 	}
 	for q, want := range map[string]bool{
 		"vm":        true,  // listed
@@ -116,6 +118,8 @@ func TestIsHost(t *testing.T) {
 		"work":      true,  // alias with its own HostName
 		"jump":      true,  // alias
 		"known.lan": true,  // resolves
+		"10.0.0.7":  true,  // address
+		"1":         false, // a number is no address
 		"main":      false, // nothing
 		"-x":        false,
 		"a b":       false,
@@ -176,7 +180,7 @@ func TestRows(t *testing.T) {
 	}
 
 	m = testModel(":new")
-	if tg, err, pending := m.target(); err != nil || pending || tg.String() != "vm:new" {
+	if tg, err, pending := m.target(); err != nil || pending != pendingNothing || tg.String() != "vm:new" {
 		t.Errorf("target %v %v %v", tg, err, pending)
 	}
 	if !strings.Contains(m.hint(), "new session") {
@@ -223,6 +227,56 @@ func TestEnterTwice(t *testing.T) {
 	m, _ = press(m, tea.KeyPressMsg{Code: tea.KeyDown})
 	if tm, _ := m.Update(hostCheckMsg{"wrk", false}); tm.(model).opening {
 		t.Error("opened although a key was pressed since")
+	}
+}
+
+// Enter pressed before the hosts have answered waits for them: the query may
+// match a session, and :name goes to the first host rather than the fastest.
+func TestEnterWhileLoading(t *testing.T) {
+	load := func(m model, h string, names ...string) model {
+		var s []session
+		for _, n := range names {
+			s = append(s, session{Name: n})
+		}
+		tm, _ := m.Update(listedMsg{m.gen, h, s, nil})
+		return tm.(model)
+	}
+	start := func(q string) model {
+		m := newModel([]string{"vm", "box"}, "/bin/sh", "main")
+		m.input.SetValue(q)
+		m.rebuild(true)
+		m, _ = press(m, enter)
+		if m.opening {
+			t.Errorf("%q opened before any host answered", q)
+		}
+		return m
+	}
+
+	m := load(start("work"), "vm")
+	if m.opening {
+		t.Error("work opened before box answered")
+	}
+	m.isHost["work"] = false
+	if m = load(m, "box", "work"); !m.opening || len(m.hosts) != 2 {
+		t.Errorf("opening %v, hosts %v", m.opening, m.hosts)
+	}
+
+	m = load(start(":new"), "box")
+	if m.opening {
+		t.Error(":new opened on the fastest host")
+	}
+	if m = load(m, "vm"); !m.opening {
+		t.Error(":new not opened")
+	}
+
+	// what names its host doesn't wait
+	for _, q := range []string{"box:new", "other:", "vm"} {
+		m := newModel([]string{"vm", "box"}, "/bin/sh", "main")
+		m.input.SetValue(q)
+		m.rebuild(true)
+		if m, _ = press(m, enter); !m.opening {
+			t.Errorf("%q waits", q)
+		}
 	}
 }
 
