@@ -32,5 +32,8 @@ Sessions don't survive a reboot. That comes with the design, there is no plan to
 
 ## To check outside the VM
 
-- [ ] **The picker on macOS.** `bin/darwin-arm64/attach-picker` is only built on the VM, never run there. Check
-      the list, Enter, Ctrl+O, pasting a `host:name` and detaching.
+- [ ] **The picker on macOS.** `bin/darwin-arm64/attach-picker` is only built on the VM, never run there, and the
+      tests that run it in a terminal are for Linux. Its own terminal code has a part for macOS
+      (`picker/terminal_darwin.go`). Check the list, the arrow keys, Enter, Ctrl+O, pasting a `host:name`,
+      resizing the window, typing right after Enter (it goes to the session), detaching, Ctrl+C while ssh
+      connects, and that Esc leaves a shell that works normally.

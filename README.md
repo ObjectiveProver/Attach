@@ -280,8 +280,8 @@ To change defaults such as the detach key or the replay buffer size
 (`REPLAY_BUFFER_SIZE`, 0 turns replay off), edit the settings at the top
 of `attach.c` and run `make` again.
 
-The session picker is written in Go (`picker/`, using Bubble Tea) and
-needs [Go](https://go.dev/dl/) to build:
+The session picker is written in Go (`picker/`) with nothing but its standard
+library, so [Go](https://go.dev/dl/) is all it needs to build:
 
 ```
 make picker
@@ -313,4 +313,6 @@ For development:
 ## License
 
 ISC, see [LICENSE](LICENSE). Copyright (c) 2013-2018 Marc André Tanner
-(abduco) and (c) 2026 Jaime Hernandez (Attach).
+(abduco) and (c) 2026 Jaime Hernandez (Attach). The picker's fuzzy matching
+comes from [fuzzy](https://github.com/sahilm/fuzzy), Copyright (c) 2017 Sahil
+Muthoo, under the MIT license in `picker/fuzzy.go`.

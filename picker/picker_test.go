@@ -9,9 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 )
 
 func TestChoose(t *testing.T) {
@@ -65,7 +62,7 @@ func TestChoose(t *testing.T) {
 }
 
 func TestNeedsHostCheck(t *testing.T) {
-	if needsHostCheck("box", "") || needsHostCheck("box:", "x:box") || !needsHostCheck("box", "x:box") {
+	if needsHostCheck("box", "") || needsHostCheck("", "box") || needsHostCheck("box:", "x:box") || !needsHostCheck("box", "x:box") {
 		t.Error("needsHostCheck wrong")
 	}
 }
@@ -154,7 +151,7 @@ func testModel(q string) model {
 	m.hosts[0] = hostEntry{name: "vm", state: hostReady, sessions: []session{{Name: "main"}, {Name: "claude"}}}
 	m.hosts[1] = hostEntry{name: "box", state: hostReady, sessions: []session{{Name: "work"}, {Name: "build"}}}
 	m.hosts[2] = hostEntry{name: "down", state: hostFailed, err: "ssh failed"}
-	m.input.SetValue(q)
+	m.input.set(q)
 	m.rebuild(true)
 	return m
 }
@@ -194,46 +191,45 @@ func TestRows(t *testing.T) {
 	if !strings.Contains(m.hint(), "new session") {
 		t.Errorf("hint %q", m.hint())
 	}
-	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "→ vm:new (new session)") {
+	if v := plain(strings.Join(m.View(), "\n")); !strings.Contains(v, "→ vm:new (new session)") {
 		t.Errorf("view:\n%s", v)
 	}
 }
 
-func press(m model, key tea.KeyPressMsg) (model, tea.Cmd) {
-	tm, cmd := m.Update(key)
-	return tm.(model), cmd
+// plain removes the styles from rendered text.
+func plain(s string) string {
+	return regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(s, "")
 }
 
-var enter = tea.KeyPressMsg{Code: tea.KeyEnter}
-
-// Pressing Enter twice opens one session, also while it is looked up whether
-// the query is a host.
+// Pressing Enter twice looks up once whether the query is a host, and opens
+// one session. (TestTypedForSession has the same with a session that opens
+// at once.)
 func TestEnterTwice(t *testing.T) {
-	m, first := press(testModel("vm:main"), enter)
-	m, second := press(m, enter)
-	if first == nil || second != nil {
-		t.Errorf("opened %v, then %v", first != nil, second != nil)
+	m, _ := testModel("vm:main").Update(keyMsg("enter"))
+	if m.opening == nil || m.opening.String() != "vm:main" {
+		t.Errorf("opening %v", m.opening)
 	}
-	tm, _ := m.Update(openedMsg{target{"vm", "main"}, nil})
-	m = tm.(model)
+	m, _ = m.Update(openedMsg{target{"vm", "main"}, nil})
+	if m.opening != nil {
+		t.Error("still opening after the session returned")
+	}
 	m.hosts = testModel("").hosts
 	m.rebuild(false)
-	if _, cmd := press(m, enter); cmd == nil {
+	if m, _ = m.Update(keyMsg("enter")); m.opening == nil {
 		t.Error("nothing opens after a session returned")
 	}
 
-	m, first = press(testModel("wrk"), enter)
-	m, second = press(m, enter)
-	if first == nil || second != nil || m.opening || !strings.Contains(m.hint(), "looking up") {
+	m, first := testModel("wrk").Update(keyMsg("enter"))
+	m, second := m.Update(keyMsg("enter"))
+	if first == nil || second != nil || m.opening != nil || !strings.Contains(m.hint(), "looking up") {
 		t.Errorf("lookups %v, %v, opening %v, hint %q", first != nil, second != nil, m.opening, m.hint())
 	}
-	tm, cmd := m.Update(hostCheckMsg{"wrk", false})
-	if cmd == nil || !tm.(model).opening {
+	if m, _ := m.Update(hostCheckMsg{"wrk", false}); m.opening == nil {
 		t.Error("not opened after the lookup")
 	}
 	// another key takes Enter back
-	m, _ = press(m, tea.KeyPressMsg{Code: tea.KeyDown})
-	if tm, _ := m.Update(hostCheckMsg{"wrk", false}); tm.(model).opening {
+	m, _ = m.Update(keyMsg("down"))
+	if m, _ := m.Update(hostCheckMsg{"wrk", false}); m.opening != nil {
 		t.Error("opened although a key was pressed since")
 	}
 }
@@ -246,53 +242,72 @@ func TestEnterWhileLoading(t *testing.T) {
 		for _, n := range names {
 			s = append(s, session{Name: n})
 		}
-		tm, _ := m.Update(listedMsg{m.gen, h, s, nil})
-		return tm.(model)
+		m, _ = m.Update(listedMsg{m.gen, h, s, nil})
+		return m
 	}
 	start := func(q string) model {
 		m := newModel([]string{"vm", "box"}, "/bin/sh", "main")
-		m.input.SetValue(q)
+		m.input.set(q)
 		m.rebuild(true)
-		m, _ = press(m, enter)
-		if m.opening {
+		m, _ = m.Update(keyMsg("enter"))
+		if m.opening != nil {
 			t.Errorf("%q opened before any host answered", q)
 		}
 		return m
 	}
 
 	m := load(start("work"), "vm")
-	if m.opening {
+	if m.opening != nil {
 		t.Error("work opened before box answered")
 	}
 	m.isHost["work"] = false
-	if m = load(m, "box", "work"); !m.opening || len(m.hosts) != 2 {
+	if m = load(m, "box", "work"); m.opening == nil || len(m.hosts) != 2 {
 		t.Errorf("opening %v, hosts %v", m.opening, m.hosts)
 	}
 
 	m = load(start(":new"), "box")
-	if m.opening {
+	if m.opening != nil {
 		t.Error(":new opened on the fastest host")
 	}
-	if m = load(m, "vm"); !m.opening {
+	if m = load(m, "vm"); m.opening == nil {
 		t.Error(":new not opened")
 	}
 
 	// what names its host doesn't wait
 	for _, q := range []string{"box:new", "other:", "vm"} {
 		m := newModel([]string{"vm", "box"}, "/bin/sh", "main")
-		m.input.SetValue(q)
+		m.input.set(q)
 		m.rebuild(true)
-		if m, _ = press(m, enter); !m.opening {
+		if m, _ = m.Update(keyMsg("enter")); m.opening == nil {
 			t.Errorf("%q waits", q)
 		}
 	}
 }
 
+// The spinner ticks once at a time, and stops when all hosts have answered: an
+// open picker that waits for a key does nothing.
+func TestSpinner(t *testing.T) {
+	m := testModel("")
+	fetched := len(m.fetch())
+	if n := len(m.listAll()); n != fetched+1 {
+		t.Errorf("%d commands for %d hosts", n, fetched)
+	}
+	if n := len(m.listAll()); n != fetched {
+		t.Errorf("%d commands for %d hosts with the spinner on", n, fetched)
+	}
+	m, cmds := m.Update(spinMsg{})
+	if len(cmds) != 1 {
+		t.Errorf("%d commands while hosts load", len(cmds))
+	}
+	m.hosts = testModel("").hosts
+	if _, cmds := m.Update(spinMsg{}); len(cmds) != 0 {
+		t.Errorf("%d commands after all have answered", len(cmds))
+	}
+}
+
 // Pasted text filters the list as typed text does.
 func TestPaste(t *testing.T) {
-	m := testModel("")
-	tm, _ := m.Update(tea.PasteMsg{Content: "box:new"})
-	m = tm.(model)
+	m, _ := testModel("").Update(textMsg("box:new\n"))
 	if tg, err, _ := m.target(false); err != nil || tg.String() != "box:new" {
 		t.Errorf("query %q opens %v %v", m.query(), tg, err)
 	}
@@ -345,30 +360,24 @@ func TestOpenAsTyped(t *testing.T) {
 		if wait != pendingNothing || (err == nil) != (want != "") || err == nil && tg.String() != want {
 			t.Errorf("%q opens %v %v, want %q", q, tg, err, want)
 		}
-		if m, _ = press(m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl}); m.opening != (want != "") {
+		if m, _ = m.Update(keyMsg("ctrl+o")); (m.opening != nil) != (want != "") {
 			t.Errorf("%q: opening %v", q, m.opening)
 		}
 	}
 	m := testModel("box:wor")
-	if h := ansi.Strip(m.hint()); h != " → box:work · Ctrl+O box:wor" {
+	if h := plain(m.hint()); h != " → box:work · Ctrl+O box:wor" {
 		t.Errorf("hint %q", h)
 	}
-	if h := ansi.Strip(testModel("box:work").hint()); strings.Contains(h, "Ctrl+O") {
+	if h := plain(testModel("box:work").hint()); strings.Contains(h, "Ctrl+O") {
 		t.Errorf("hint %q", h)
 	}
 }
 
-// The picker titles the tab, and a session opened from it starts with
-// its own title, so a detached session's title doesn't stay. The
-// terminal is reset when the session command returns.
-func TestTitles(t *testing.T) {
-	if v := testModel("").View(); v.WindowTitle != pickerTitle {
-		t.Errorf("picker title %q", v.WindowTitle)
-	}
+// A session starts with its own title, and the terminal is reset when its
+// command returns.
+func TestRunSession(t *testing.T) {
 	var out strings.Builder
-	c := titled{exec.Command("true"), "vm:work"}
-	c.SetStdout(&out)
-	if err := c.Run(); err != nil {
+	if err := runSession(exec.Command("true"), "vm:work", nil, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != "\x1b]2;vm:work\x07"+sessionEndReset {
@@ -433,12 +442,12 @@ func TestMemory(t *testing.T) {
 func TestOpenRemembers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hosts")
 	back := func(m model, h string, err error) model {
-		tm, _ := m.Update(openedMsg{target{h, "x"}, err})
-		return tm.(model)
+		m, _ = m.Update(openedMsg{target{h, "x"}, err})
+		return m
 	}
 	listed := func(m model, h string, err error) model {
-		tm, _ := m.Update(listedMsg{m.gen, h, nil, err})
-		return tm.(model)
+		m, _ = m.Update(listedMsg{m.gen, h, nil, err})
+		return m
 	}
 	remembered := func(m model) string { return strings.Join(m.memory.load(), " ") }
 
@@ -448,10 +457,10 @@ func TestOpenRemembers(t *testing.T) {
 	if len(m.hosts) != 4 || m.hosts[3].name != "new" || remembered(m) != "new" {
 		t.Fatalf("hosts %v, remembered %q", m.hosts, remembered(m))
 	}
-	// a session ending with 255, as ssh's own errors do, or Bubble Tea
-	// failing to take the terminal back, doesn't tell the host is wrong
+	// a session ending with 255, as ssh's own errors do, or a command
+	// that couldn't be started doesn't tell the host is wrong
 	m = back(m, "new", exec.Command("sh", "-c", "exit 255").Run())
-	m = back(m, "new", errors.New("could not restore terminal"))
+	m = back(m, "new", errors.New("could not start"))
 	m = listed(m, "new", nil)
 	if len(m.hosts) != 4 || m.hosts[3].state != hostReady || remembered(m) != "new" {
 		t.Fatalf("after exit: hosts %v, remembered %q", m.hosts, remembered(m))

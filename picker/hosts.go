@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-
-	"github.com/charmbracelet/x/ansi"
 )
 
 // session is one line of attach's session list.
@@ -189,7 +187,7 @@ func shellQuote(s string) string {
 }
 
 // sessionEndReset puts the terminal back in its initial state when a
-// session command returns, as attach does. It is essential (see titled),
+// session command returns, as attach does. It is essential (see runSession),
 // and a copy of TERMINAL_SETUP in client.c without the title, which a test
 // compares:
 // kitty keyboard flags on both screens, the cursor saved and restored
@@ -207,33 +205,28 @@ const sessionEndReset = "\x1b[?1049h\x1b[<99u\x1b[=0;1u\x1b[?1049l" +
 	"\x1b[?2031l\x1b[?2048l" + // colour scheme and resize reports
 	"\x1b[?7h\x1b[?25h\x1b[0 q\x1b[0m" // wrapping, cursor, attributes
 
-// titled runs a session command after setting the terminal title, so
-// the tab names the session rather than staying blank. (Bubble Tea
-// clears the picker's title when it hands over the terminal.)
+// resumeTokenEnv is set by terminals that can start a program again after
+// they were closed (OSC 7577).
+const resumeTokenEnv = "OSC7577_TOKEN"
+
+// runSession runs a session command in the terminal after setting its
+// title, so the tab names the session rather than staying blank.
 //
 // When the command returns, the terminal is reset: attach does that when
 // it detaches, but not when the connection was lost (the laptop slept,
 // the network dropped), and the session's modes would stay on, below
-// what Bubble Tea sets and undoes for the picker: mouse reports and
+// what the picker sets and undoes for itself: mouse reports and
 // Ctrl+C as escape sequences in the next session or the shell left for.
-type titled struct {
-	*exec.Cmd
-	title string
-}
-
-func (c titled) SetStdin(r io.Reader)  { c.Stdin = r }
-func (c titled) SetStdout(w io.Writer) { c.Stdout = w }
-func (c titled) SetStderr(w io.Writer) { c.Stderr = w }
-
-func (c titled) Run() error {
-	// what tea.ExecProcess does too: the token resumes the picker, not
-	// the session
+func runSession(c *exec.Cmd, title string, in io.Reader, out io.Writer) error {
+	c.Stdin, c.Stdout, c.Stderr = in, out, os.Stderr
+	// the token would have the terminal start what runs in the session,
+	// instead of the picker
 	c.Env = slices.DeleteFunc(c.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, ansi.ProgramResumeTokenEnv+"=")
+		return strings.HasPrefix(kv, resumeTokenEnv+"=")
 	})
-	io.WriteString(c.Stdout, ansi.SetWindowTitle(c.title))
-	defer io.WriteString(c.Stdout, sessionEndReset)
-	return c.Cmd.Run()
+	io.WriteString(out, setTitle(title))
+	defer io.WriteString(out, sessionEndReset)
+	return c.Run()
 }
 
 // isSelf tells whether the attach found in PATH is this program, which

@@ -26,7 +26,7 @@ func (t target) String() string { return t.Host + ":" + t.Name }
 // needsHostCheck reports whether choosing between query and the
 // highlighted pick depends on whether query names a host.
 func needsHostCheck(query, pick string) bool {
-	return pick != "" && !strings.Contains(query, ":")
+	return query != "" && pick != "" && !strings.Contains(query, ":")
 }
 
 // choose returns what Enter opens, given the typed query, the highlighted

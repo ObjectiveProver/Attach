@@ -31,8 +31,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-
-	tea "charm.land/bubbletea/v2"
 )
 
 // session opened when only a host is given
@@ -84,7 +82,7 @@ func main() {
 	// Esc, or any failure, leaves for a shell
 	m := newModel(hosts, shell, defaultSession)
 	m.memory = mem
-	if _, err := tea.NewProgram(m).Run(); err != nil {
+	if err := run(m); err != nil {
 		fmt.Fprintln(os.Stderr, "attach-picker:", err)
 	}
 	loginShell(shell)

@@ -43,7 +43,7 @@ BIN = bin/attach
 GO ?= go
 PICKER_PLATFORMS = darwin-arm64 linux-amd64
 PICKER_BINS = $(foreach p,${PICKER_PLATFORMS},bin/$p/attach-picker)
-PICKER_SRC = $(wildcard picker/*.go) picker/go.mod picker/go.sum
+PICKER_SRC = $(wildcard picker/*.go) picker/go.mod
 # the picker for the machine make runs on, e.g. linux-amd64; under Rosetta
 # uname -m says x86_64 on Apple Silicon, so macOS is asked for the hardware
 PICKER_HERE := $(shell os=$$(uname -s | tr A-Z a-z); arch=$$(uname -m); \
