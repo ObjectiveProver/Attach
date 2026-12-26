@@ -303,7 +303,9 @@ For development:
   folder. Run under `script` with its input from `/dev/null`, the attached
   awk test fails with a `^@`: see the note at the top of `testsuite.sh`.
   It runs the picker's Go tests first (`make test-picker` runs only
-  those), and the inputs kept from fuzzing (`make test-corpus`).
+  those), and the inputs kept from fuzzing (`make test-corpus`). On Linux
+  the picker's tests also run it in a terminal of its own, with scripts in
+  place of `ssh` and the shell.
 - `make fuzz` feeds random input to the parsers for a minute and needs
   clang. Worth running after changing `replay.c`, the search for the
   detach key or how packets are read; `FUZZ_TIME=600` runs it for longer.
