@@ -178,7 +178,7 @@ func (l *loop) next(keys *decoder) (any, error) {
 func (l *loop) open(t target) error {
 	l.away.Store(true)
 	l.term.leave()
-	err := runSession(openCommand(t, l.m.shell), t.String(), l.term.in, l.term.out)
+	err := runSession(openCommand(t, l.m.config.dir(t), l.m.shell), t.String(), l.term.in, l.term.out)
 	l.away.Store(false)
 	if err := l.term.enter(true); err != nil {
 		return err

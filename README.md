@@ -233,6 +233,33 @@ goes to the first host, in the order given, that answered. Sessions are
 started with a login shell (`$SHELL -l`) on the target machine. The `main`
 name used for a bare host is set at the top of `picker/main.go`.
 
+### Starting directory
+
+A new session starts in the home directory on its host, `local` ones in the
+directory the picker was started in. To start elsewhere, set a directory in
+`~/.config/attach-picker/config` (or under `$XDG_CONFIG_HOME`) on the machine
+where the picker runs:
+
+```
+# host or host:session     directory to start in
+claude-vm                  ~/projects
+claude-vm:attach           ~/projects/attach
+my-server                  /srv/my app
+```
+
+- A line for `host:session` applies to that session, one for the host to all
+  its others. Hosts are written as they are in the list: `my-server` and
+  `me@my-server` are two different ones.
+- A directory starts with `/` or `~/`, the home on the session's host. It is
+  the rest of the line as it is, spaces included, without quotes.
+- It only matters when the session is created. One that exists stays where
+  it is.
+- If the directory doesn't exist there, the session starts as if none was
+  set.
+- The file is read when the picker starts, on Ctrl+R and when a session is
+  left. A line that is wrong is skipped and reported under the list.
+- It doesn't add hosts to the list.
+
 ### Ghostty
 
 Open Ghostty's config file (Cmd+, on macOS) and add:

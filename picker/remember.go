@@ -18,16 +18,20 @@ type memory struct {
 
 // hostsFile is $XDG_STATE_HOME/attach-picker/hosts, else
 // ~/.local/state/attach-picker/hosts, on macOS too.
-func hostsFile() string {
-	dir := os.Getenv("XDG_STATE_HOME")
+func hostsFile() string { return userFile("XDG_STATE_HOME", ".local/state", "hosts") }
+
+// userFile is a file of the picker's in the folder the environment variable
+// names, else in the given one in the user's home. "" if that isn't known.
+func userFile(env, inHome, name string) string {
+	dir := os.Getenv(env)
 	if !filepath.IsAbs(dir) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return ""
 		}
-		dir = filepath.Join(home, ".local", "state")
+		dir = filepath.Join(home, inHome)
 	}
-	return filepath.Join(dir, "attach-picker", "hosts")
+	return filepath.Join(dir, "attach-picker", name)
 }
 
 // load returns the remembered hosts, in the order they were first

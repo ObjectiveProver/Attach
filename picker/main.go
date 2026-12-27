@@ -15,8 +15,9 @@
 // $ATTACH_HOSTS is used, else this machine if attach runs here, else none:
 // then the list is empty and waits for a typed one. A host where a
 // session is opened is remembered (see hostsFile) and listed after the given
-// ones from then on, in every picker. Needs key based ssh
-// logins for remote hosts. Meant as a terminal's startup command, e.g.
+// ones from then on, in every picker. New sessions start in the directory
+// set for their host in a config file (see config), if any. Needs key based
+// ssh logins for remote hosts. Meant as a terminal's startup command, e.g.
 // for Ghostty:
 //
 //	command = /usr/local/bin/attach-picker
@@ -82,6 +83,7 @@ func main() {
 	// Esc, or any failure, leaves for a shell
 	m := newModel(hosts, shell, defaultSession)
 	m.memory = mem
+	m.config.path = configFile()
 	if err := run(m); err != nil {
 		fmt.Fprintln(os.Stderr, "attach-picker:", err)
 	}

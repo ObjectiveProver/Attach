@@ -171,15 +171,36 @@ func resolves(name string) bool {
 }
 
 // openCommand returns the command that attaches to t, creating the
-// session with a login shell if needed.
-func openCommand(t target, shell string) *exec.Cmd {
+// session with a login shell if needed. A new session starts where attach
+// does: in dir, or as if none was given ("") if that can't be entered.
+func openCommand(t target, dir, shell string) *exec.Cmd {
 	if t.Host == "local" {
-		return exec.Command("attach", "--", t.Name, shell, "-l")
+		c := exec.Command("attach", "--", t.Name, shell, "-l")
+		if rest, ok := strings.CutPrefix(dir, "~"); ok {
+			dir = os.Getenv("HOME") + rest
+		}
+		// "/." is only found in a directory that can be entered
+		if _, err := os.Stat(dir + "/."); dir != "" && err == nil {
+			c.Dir = dir
+		}
+		return c
 	}
 	// the host is validated, the name of a session that exists can have
 	// any characters
 	return exec.Command("ssh", "-t", "--", t.Host,
-		"attach -- "+shellQuote(t.Name)+" \"$SHELL\" -l")
+		cdCommand(dir)+"attach -- "+shellQuote(t.Name)+" \"$SHELL\" -l")
+}
+
+// cdCommand goes before another command for a shell. What follows runs also
+// if there is no such directory. "~" is the home where the shell runs.
+func cdCommand(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	if rest, ok := strings.CutPrefix(dir, "~"); ok {
+		return `cd "$HOME"` + shellQuote(rest) + "; "
+	}
+	return "cd " + shellQuote(dir) + "; "
 }
 
 func shellQuote(s string) string {

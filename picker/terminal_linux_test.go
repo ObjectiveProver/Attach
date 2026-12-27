@@ -540,6 +540,25 @@ func TestRefresh(t *testing.T) {
 	c.shows("日本語")
 }
 
+// The directory in the config file is where ssh is told to start a session.
+func TestDirectoryFromConfig(t *testing.T) {
+	c := newTTY(t, "")
+	if err := os.MkdirAll(filepath.Join(c.home, ".config", "attach-picker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.file(".config/attach-picker/config", "vm ~/projects\nvm:work /srv/work\n")
+	c.start("main")
+	c.shows("日本語")
+	for _, open := range []struct{ typed, command string }{
+		{"\r", `cd "$HOME"'/projects'; attach -- 'main' "$SHELL" -l`},
+		{"vm:work\r", `cd '/srv/work'; attach -- 'work' "$SHELL" -l`},
+	} {
+		c.typed(open.typed)
+		c.until(open.command, func() bool { return strings.HasSuffix(c.opened(), open.command+"\n") })
+		c.shows("日本語")
+	}
+}
+
 // Nothing is written while nothing happens.
 func TestIdle(t *testing.T) {
 	c := run80x24(t, "")

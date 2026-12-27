@@ -331,7 +331,7 @@ func TestListLeftover(t *testing.T) {
 }
 
 func TestOpenCommand(t *testing.T) {
-	c := openCommand(target{"vm", "it's $HOME"}, "/bin/sh")
+	c := openCommand(target{"vm", "it's $HOME"}, "", "/bin/sh")
 	// what the shell there makes of it
 	out, err := exec.Command("sh", "-c", `attach() { printf '%s|' "$@"; }; SHELL=/bin/zsh; `+c.Args[len(c.Args)-1]).Output()
 	if err != nil || string(out) != "--|it's $HOME|/bin/zsh|-l|" {

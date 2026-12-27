@@ -95,6 +95,7 @@ type model struct {
 	shell   string
 	check   hostCheck
 	memory  memory // where hosts opened are remembered
+	config  config // read again with every listing round
 
 	input    line
 	frame    int  // of the spinner
@@ -137,17 +138,25 @@ func newModel(hosts []string, shell, session string) model {
 
 // Init returns what the picker starts with.
 func (m *model) Init() []cmd {
+	m.loadConfig()
 	return append(m.fetch(), m.spin()...)
 }
 
 // listAll starts a new listing round.
 func (m *model) listAll() []cmd {
+	m.loadConfig()
 	m.gen++
 	for i := range m.hosts {
 		m.hosts[i].state = hostLoading
 	}
 	m.rebuild(false)
 	return append(m.fetch(), m.spin()...)
+}
+
+func (m *model) loadConfig() {
+	if err := m.config.load(); err != nil && m.status == "" {
+		m.status = err.Error()
+	}
 }
 
 // fetch asks all hosts at once; they fill in as they answer.
