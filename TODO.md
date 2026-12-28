@@ -36,4 +36,4 @@ Sessions don't survive a reboot. That comes with the design, there is no plan to
       tests that run it in a terminal are for Linux. Its own terminal code has a part for macOS
       (`picker/terminal_darwin.go`). Check the list, the arrow keys, Enter, Ctrl+O, pasting a `host:name`,
       resizing the window, typing right after Enter (it goes to the session), detaching, Ctrl+C while ssh
-      connects, and that Esc leaves a shell that works normally.
+      connects, that Esc leaves a shell that works normally, and that `--check-config` asks before it writes.

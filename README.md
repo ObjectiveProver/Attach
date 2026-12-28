@@ -176,8 +176,8 @@ the line under it always says what Enter will open.
 - To **open another**, type `host:name` and press Enter; it's created if
   needed. A bare `host` (or `host:`) opens that host's `main` session, and
   `:name` goes to the first host in the list. The host can be any SSH
-  destination, listed or not; once a session has been opened there it is
-  listed from then on (see below).
+  destination, listed or not. Which ones are listed is set in a
+  [config file](#config-file); without one, those used before are.
 - Enter picks a highlighted match first, except for a host typed in full:
   a listed one, an alias from `~/.ssh/config` (a `Host` entry with its
   own `HostName`), or a name that resolves (`/etc/hosts`, DNS, Tailscale's
@@ -210,55 +210,71 @@ needs no configuration: what is typed goes to `ssh` as is, so `my-server` or
 `my-server:work` connects just like `ssh my-server` would, aliases from
 `~/.ssh/config` included. The picker only uses the terminal theme's 16
 colors, its default foreground and background, and bold or dim text, so it
-matches the theme and follows theme changes. Without hosts the list shows the
-terminal's own machine as `local` if `attach` runs there (Linux), and is
-empty otherwise (macOS).
+matches the theme and follows theme changes.
 
-Every host where a session is opened is remembered, in
+Names of hosts are SSH destinations, and `local` is the terminal's machine
+(Linux only, as that's where `attach` runs). A host that doesn't connect
+within 3 seconds, asks for a password or doesn't have `attach` is shown as
+failed, and `:name` goes to the first host, in the order listed, that
+answered. Sessions are started with a login shell (`$SHELL -l`) on the target
+machine. The `main` name used for a bare host is set at the top of
+`picker/main.go`.
+
+### Config file
+
+`~/.config/attach-picker/config` (or under `$XDG_CONFIG_HOME`), on the machine
+where the picker runs, has the hosts to list and where new sessions start on
+them:
+
+```
+version 2
+
+# host or host:session     directory to start in
+my-server
+claude-vm                  ~/projects
+claude-vm:attach           ~/projects/attach
+build-box                  /srv/my app
+```
+
+`attach-picker --check-config` checks it: it prints the lines that are wrong,
+and exits with 0 only if there are none. If there is no file yet, or it is of
+an older version, the command shows what the file would be with the hosts
+listed so far, and writes it after asking. Comments and existing lines are
+kept.
+
+- **Hosts:** the list has the hosts in the file, in that order, and no
+  others. Another host can still be opened by typing it, but isn't added to
+  the list. Hosts given as arguments (`attach-picker my-server`) replace those
+  of the file for that picker.
+- **Directories:** a line for `host:session` applies to that session, one for
+  the host to all its others. Without a directory a session starts in the home
+  on its host, `local` ones where the picker was started. The same happens if
+  the directory doesn't exist there. It only matters when the session is
+  created: one that exists stays where it is.
+- A directory starts with `/` or `~/`, the home on the session's host. It is
+  the rest of the line as it is, spaces included, without quotes.
+- The file is read when the picker starts, on Ctrl+R and when a session is
+  left. A line that is wrong is skipped, and the first one is reported under
+  the list.
+- **Version:** the number is that of the file's format, not of Attach. A file
+  without it is version 1, which only had directories: these apply, but the
+  hosts are listed as without a file until it is updated. A file with a newer
+  version than the picker knows isn't used at all.
+
+### Without a config file
+
+Every host where a session is opened is then remembered, in
 `~/.local/state/attach-picker/hosts` (or under `$XDG_STATE_HOME`), and listed
 with its sessions in every picker from then on: in new tabs right away, and
 in the same one after detaching or when the session ends. A host that can't
 be listed on return from its first session (a typo, say) isn't kept. To
 forget a host, delete its line from that file.
 
-To list machines before their first use, or in a set order, pass them as
-arguments (`attach-picker my-server claude-vm`) or set
-`ATTACH_HOSTS="my-server claude-vm"`; remembered hosts come after them.
-Ghostty doesn't start the picker through the shell, so `ATTACH_HOSTS` set in
-`~/.zshrc` doesn't reach it: put the hosts on the `command` line. Names are
-SSH destinations, and `local` is the terminal's machine (Linux only, as
-that's where `attach` runs). A host that doesn't connect within 3 seconds,
-asks for a password or doesn't have `attach` is shown as failed, and `:name`
-goes to the first host, in the order given, that answered. Sessions are
-started with a login shell (`$SHELL -l`) on the target machine. The `main`
-name used for a bare host is set at the top of `picker/main.go`.
-
-### Starting directory
-
-A new session starts in the home directory on its host, `local` ones in the
-directory the picker was started in. To start elsewhere, set a directory in
-`~/.config/attach-picker/config` (or under `$XDG_CONFIG_HOME`) on the machine
-where the picker runs:
-
-```
-# host or host:session     directory to start in
-claude-vm                  ~/projects
-claude-vm:attach           ~/projects/attach
-my-server                  /srv/my app
-```
-
-- A line for `host:session` applies to that session, one for the host to all
-  its others. Hosts are written as they are in the list: `my-server` and
-  `me@my-server` are two different ones.
-- A directory starts with `/` or `~/`, the home on the session's host. It is
-  the rest of the line as it is, spaces included, without quotes.
-- It only matters when the session is created. One that exists stays where
-  it is.
-- If the directory doesn't exist there, the session starts as if none was
-  set.
-- The file is read when the picker starts, on Ctrl+R and when a session is
-  left. A line that is wrong is skipped and reported under the list.
-- It doesn't add hosts to the list.
+Hosts given as arguments, or in `ATTACH_HOSTS="my-server claude-vm"` if there
+are none, come before the remembered ones. Ghostty doesn't start the picker
+through the shell, so `ATTACH_HOSTS` set in `~/.zshrc` doesn't reach it. With
+neither, the list starts with `local` if `attach` runs on the terminal's
+machine (Linux).
 
 ### Ghostty
 
@@ -278,7 +294,8 @@ Things that matter here:
 - **Keep the name `attach-picker`.** Don't install the picker as `attach`:
   the picker runs `attach` itself to list `local` sessions, and it would end
   up running itself in a loop. (The picker detects this and leaves `local`
-  out, or, if `local` was listed explicitly, says so and starts a shell.)
+  out, or, if `local` is an argument or in `ATTACH_HOSTS`, says so and starts
+  a shell.)
 - **Use the full path.** Ghostty doesn't start the command through a login
   shell, so `~` and the shell's `PATH` aren't available. The picker itself
   adds `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` to its `PATH`

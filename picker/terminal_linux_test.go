@@ -44,6 +44,7 @@ func TestMain(m *testing.M) {
 type tty struct {
 	t      *testing.T
 	home   string
+	args   []string // of the picker
 	pty    *os.File // where the terminal app is
 	inside *os.File // the same device as the picker's stdin
 	before syscall.Termios
@@ -91,7 +92,7 @@ func newTTY(t *testing.T, session string) *tty {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &tty{t: t, home: t.TempDir(), pty: pty, inside: inside, exited: make(chan struct{})}
+	c := &tty{t: t, home: t.TempDir(), args: []string{"vm"}, pty: pty, inside: inside, exited: make(chan struct{})}
 	c.resize(80, 24)
 	c.before = c.settings()
 
@@ -145,14 +146,14 @@ func (c *tty) read(name string) string {
 	return string(b)
 }
 
-// start runs the picker, listing the host vm.
+// start runs the picker, listing the host vm unless args were changed.
 func (c *tty) start(mode string) *tty {
 	c.t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	c.cmd = exec.Command(self, "vm")
+	c.cmd = exec.Command(self, c.args...)
 	c.cmd.Env = []string{"PICKER_TEST=" + mode, "HOME=" + c.home, "PATH=" + filepath.Join(c.home, ".local", "bin") + ":" + os.Getenv("PATH"),
 		"SHELL=" + filepath.Join(c.home, "shell"), "GOTRACEBACK=all"}
 	c.cmd.Stdin, c.cmd.Stdout, c.cmd.Stderr = c.inside, c.inside, c.inside
@@ -540,13 +541,67 @@ func TestRefresh(t *testing.T) {
 	c.shows("日本語")
 }
 
+func (c *tty) config(text string) {
+	c.t.Helper()
+	if err := os.MkdirAll(filepath.Join(c.home, ".config", "attach-picker"), 0o755); err != nil {
+		c.t.Fatal(err)
+	}
+	c.file(".config/attach-picker/config", text)
+}
+
+// Without arguments the hosts listed are those in the config file, not the
+// remembered ones, and a change shows after a refresh.
+func TestHostsFromConfig(t *testing.T) {
+	c := newTTY(t, "")
+	c.args = nil
+	c.config("version 2\nbox\nvm ~/projects\n")
+	if err := os.MkdirAll(filepath.Join(c.home, ".local", "state", "attach-picker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.file(".local/state/attach-picker/hosts", "remembered\n")
+	c.start("main")
+	hosts := func() string {
+		var names []string
+		for _, l := range c.screen().lines() {
+			for _, h := range []string{"box", "vm", "new", "remembered", "local"} {
+				if strings.TrimSpace(strings.TrimPrefix(l, "▌")) == h {
+					names = append(names, h)
+				}
+			}
+		}
+		return strings.Join(names, " ")
+	}
+	c.until("the hosts of the file", func() bool { return hosts() == "box vm" })
+	c.config("version 2\nvm\nnew\n")
+	c.typed("\x12")
+	c.until("the changed hosts", func() bool { return hosts() == "vm new" })
+}
+
+// --check-config asks before it writes, and what it wrote is right.
+func TestCheckConfigInTerminal(t *testing.T) {
+	c := newTTY(t, "")
+	c.args = []string{checkOption}
+	c.config("vm ~/projects\n")
+	c.start("main")
+	c.shows("Update it? [Y/n]")
+	if got := c.read(".config/attach-picker/config"); got != "vm ~/projects\n" {
+		t.Errorf("before the answer: %q", got)
+	}
+	c.typed("\n")
+	c.shows("is right (version 2)")
+	<-c.exited
+	if got := c.read(".config/attach-picker/config"); !strings.HasPrefix(got, "version 2\n\nvm ~/projects\n") {
+		t.Errorf("after it: %q", got)
+	}
+	if status := c.cmd.ProcessState.ExitCode(); status != 0 {
+		t.Errorf("status %d", status)
+	}
+}
+
 // The directory in the config file is where ssh is told to start a session.
 func TestDirectoryFromConfig(t *testing.T) {
 	c := newTTY(t, "")
-	if err := os.MkdirAll(filepath.Join(c.home, ".config", "attach-picker"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	c.file(".config/attach-picker/config", "vm ~/projects\nvm:work /srv/work\n")
+	c.config("version 2\nvm ~/projects\nvm:work /srv/work\n")
 	c.start("main")
 	c.shows("日本語")
 	for _, open := range []struct{ typed, command string }{

@@ -46,8 +46,7 @@ type terminal struct {
 
 func openTerminal(in, out *os.File) (*terminal, error) {
 	t := &terminal{in: in, out: out}
-	var other syscall.Termios
-	if ioctl(in, getTermios, unsafe.Pointer(&t.saved)) != nil || ioctl(out, getTermios, unsafe.Pointer(&other)) != nil {
+	if ioctl(in, getTermios, unsafe.Pointer(&t.saved)) != nil || !isTerminal(out) {
 		return nil, errors.New("not started in a terminal")
 	}
 	if err := syscall.Pipe(t.wakeup[:]); err != nil {
@@ -57,6 +56,11 @@ func openTerminal(in, out *os.File) (*terminal, error) {
 		syscall.CloseOnExec(fd)
 	}
 	return t, nil
+}
+
+func isTerminal(f *os.File) bool {
+	var s syscall.Termios
+	return ioctl(f, getTermios, unsafe.Pointer(&s)) == nil
 }
 
 func ioctl(f *os.File, req uintptr, arg unsafe.Pointer) error {

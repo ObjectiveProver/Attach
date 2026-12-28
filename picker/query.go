@@ -12,6 +12,9 @@ var (
 	validHost = regexp.MustCompile(`^[A-Za-z0-9._@-]+$`)
 )
 
+// isHostName tells whether h can go to ssh as a destination, not an option.
+func isHostName(h string) bool { return !strings.HasPrefix(h, "-") && validHost.MatchString(h) }
+
 // errNothing means Enter was pressed with nothing typed or highlighted.
 var errNothing = errors.New("nothing to open")
 
@@ -66,7 +69,7 @@ func choose(query, pick string, queryIsHost bool, defaultHost, session string) (
 		}
 		host = defaultHost
 	}
-	if strings.HasPrefix(host, "-") || !validHost.MatchString(host) {
+	if !isHostName(host) {
 		return target{}, fmt.Errorf("'%s' is not a host name", host)
 	}
 	return target{host, name}, nil

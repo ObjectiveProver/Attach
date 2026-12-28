@@ -10,8 +10,8 @@ import (
 
 // memory keeps the hosts sessions were opened on, so that every picker
 // lists them, also those started later in other tabs, without any
-// configuration. One ssh destination per line; lines may be deleted by
-// hand to forget a host.
+// configuration. A config file that lists hosts takes its place. One ssh
+// destination per line; lines may be deleted by hand to forget a host.
 type memory struct {
 	path string // "" remembers nothing
 }
@@ -50,7 +50,7 @@ func (r memory) load() []string {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		h := strings.TrimSpace(sc.Text())
-		if !strings.HasPrefix(h, "-") && validHost.MatchString(h) && !slices.Contains(hosts, h) {
+		if isHostName(h) && !slices.Contains(hosts, h) {
 			hosts = append(hosts, h)
 		}
 	}
@@ -77,8 +77,7 @@ func (r memory) add(host string) (added bool, err error) {
 	return err == nil, err
 }
 
-// forget removes host, replacing the file at once so that a picker
-// reading it meanwhile sees either version.
+// forget removes host.
 func (r memory) forget(host string) error {
 	if r.path == "" {
 		return nil
@@ -88,24 +87,37 @@ func (r memory) forget(host string) error {
 		return nil
 	}
 	hosts = slices.DeleteFunc(hosts, func(h string) bool { return h == host })
-	tmp, err := os.CreateTemp(filepath.Dir(r.path), ".hosts-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
 	var b strings.Builder
 	for _, h := range hosts {
 		b.WriteString(h + "\n")
 	}
-	_, err = tmp.WriteString(b.String())
+	return replaceFile(r.path, b.String())
+}
+
+// replaceFile writes a file at once, so that a picker reading it meanwhile
+// sees either version. A link to a file elsewhere stays one.
+func replaceFile(path, text string) error {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		path = p
+	}
+	mode := os.FileMode(0o644)
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(text)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), r.path)
+	return os.Rename(tmp.Name(), path)
 }

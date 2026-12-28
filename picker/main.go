@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jaime Hernandez, ISC license, see LICENSE.
 //
 //	attach-picker [host ...]
+//	attach-picker --check-config
 //
 // Lists the given hosts that run attach, and their sessions as host:name.
 // Enter opens the highlighted entry: a host opens its session named below.
@@ -11,14 +12,18 @@
 // Enter prefers the highlighted entry, Ctrl+O takes what is typed as it is.
 // Detaching brings the list back; Esc leaves for a normal shell.
 //
-// Hosts are ssh destinations, "local" is this machine. Without arguments
-// $ATTACH_HOSTS is used, else this machine if attach runs here, else none:
-// then the list is empty and waits for a typed one. A host where a
-// session is opened is remembered (see hostsFile) and listed after the given
-// ones from then on, in every picker. New sessions start in the directory
-// set for their host in a config file (see config), if any. Needs key based
-// ssh logins for remote hosts. Meant as a terminal's startup command, e.g.
-// for Ghostty:
+// Hosts are ssh destinations, "local" is this machine. The ones listed are
+// the arguments, else those in the config file (see config), which also has
+// the directories new sessions start in. --check-config checks that file, and
+// offers to create or update it.
+//
+// Without that file $ATTACH_HOSTS is used, else this machine if attach runs
+// here, else none: then the list is empty and waits for a typed one. A host
+// where a session is opened is then remembered (see hostsFile) and listed
+// after the given ones from then on, in every picker.
+//
+// Needs key based ssh logins for remote hosts. Meant as a terminal's startup
+// command, e.g. for Ghostty:
 //
 //	command = /usr/local/bin/attach-picker
 //
@@ -44,7 +49,10 @@ const pickerTitle = "attach"
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "-h" || os.Args[1] == "--help") {
 		fmt.Println("usage: attach-picker [host ...]")
-		fmt.Println("hosts are ssh destinations, \"local\" is this machine; default $ATTACH_HOSTS")
+		fmt.Println("       attach-picker " + checkOption)
+		fmt.Println("hosts are ssh destinations, \"local\" is this machine; default: those in")
+		fmt.Println(configFile() + ", else $ATTACH_HOSTS and those used before")
+		fmt.Println(checkOption + " checks that file, and offers to create or update it")
 		return
 	}
 
@@ -56,7 +64,42 @@ func main() {
 		shell = "/bin/sh"
 	}
 
+	conf, mem := config{path: configFile()}, memory{hostsFile()}
 	hosts := os.Args[1:]
+	given := len(hosts) > 0
+	if given && hosts[0] == checkOption {
+		confirm := askYesNo
+		if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+			confirm = nil
+		}
+		os.Exit(checkConfig(conf.path, hostsWithoutConfig(nil, mem), os.Stdout, confirm))
+	}
+
+	// what is wrong with the file is shown with the list, which reads it
+	// again
+	conf.load()
+	if !conf.listsHosts() {
+		hosts = hostsWithoutConfig(hosts, mem)
+	}
+	// installed as "attach", listing local sessions would start the
+	// picker again and again
+	if slices.Contains(hosts, "local") && isSelf() {
+		fmt.Fprintln(os.Stderr, "attach-picker: installed as 'attach', it would run itself; rename it to attach-picker")
+		loginShell(shell)
+	}
+
+	// Esc, or any failure, leaves for a shell
+	m := newModel(hosts, shell, defaultSession)
+	m.memory, m.config, m.given = mem, conf, given
+	if err := run(m); err != nil {
+		fmt.Fprintln(os.Stderr, "attach-picker:", err)
+	}
+	loginShell(shell)
+}
+
+// hostsWithoutConfig returns the hosts to list when no config file does.
+func hostsWithoutConfig(given []string, mem memory) []string {
+	hosts := given
 	if len(hosts) == 0 {
 		hosts = strings.Fields(os.Getenv("ATTACH_HOSTS"))
 	}
@@ -66,28 +109,13 @@ func main() {
 			hosts = []string{"local"}
 		}
 	}
-	// installed as "attach", listing local sessions would start the
-	// picker again and again
-	if slices.Contains(hosts, "local") && isSelf() {
-		fmt.Fprintln(os.Stderr, "attach-picker: installed as 'attach', it would run itself; rename it to attach-picker")
-		loginShell(shell)
-	}
 	// then the hosts sessions were opened on before, from any tab
-	mem := memory{hostsFile()}
 	for _, h := range mem.load() {
 		if !slices.Contains(hosts, h) && !(h == "local" && isSelf()) {
 			hosts = append(hosts, h)
 		}
 	}
-
-	// Esc, or any failure, leaves for a shell
-	m := newModel(hosts, shell, defaultSession)
-	m.memory = mem
-	m.config.path = configFile()
-	if err := run(m); err != nil {
-		fmt.Fprintln(os.Stderr, "attach-picker:", err)
-	}
-	loginShell(shell)
+	return hosts
 }
 
 // loginShell replaces the picker with a login shell, so the terminal

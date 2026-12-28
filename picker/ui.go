@@ -90,7 +90,8 @@ type (
 
 type model struct {
 	hosts   []hostEntry
-	gen     int // listing round, results of older ones are dropped
+	given   bool // hosts are from the arguments, not from the config file
+	gen     int  // listing round, results of older ones are dropped
 	session string
 	shell   string
 	check   hostCheck
@@ -126,14 +127,18 @@ func newModel(hosts []string, shell, session string) model {
 		isHost:   map[string]bool{},
 		checking: map[string]bool{},
 	}
-	for _, h := range hosts {
-		if m.hostIndex(h) >= 0 {
-			continue // given twice
-		}
-		m.hosts = append(m.hosts, hostEntry{name: h, state: hostLoading})
-	}
+	m.setHosts(hosts)
 	m.rebuild(false)
 	return m
+}
+
+func (m *model) setHosts(hosts []string) {
+	m.hosts = nil
+	for _, h := range hosts {
+		if m.hostIndex(h) < 0 { // not given twice
+			m.hosts = append(m.hosts, hostEntry{name: h, state: hostLoading})
+		}
+	}
 }
 
 // Init returns what the picker starts with.
@@ -153,8 +158,22 @@ func (m *model) listAll() []cmd {
 	return append(m.fetch(), m.spin()...)
 }
 
+// loadConfig reads the config file. If it lists hosts those are the ones
+// listed, unless some were given to this picker as arguments.
 func (m *model) loadConfig() {
-	if err := m.config.load(); err != nil && m.status == "" {
+	err := m.config.load()
+	if m.config.listsHosts() && !m.given {
+		hosts := m.config.hosts
+		if slices.Contains(hosts, "local") && isSelf() {
+			hosts = slices.DeleteFunc(slices.Clone(hosts), func(h string) bool { return h == "local" })
+			if err == nil {
+				err = errors.New("no local, this is installed as 'attach': rename it to attach-picker")
+			}
+		}
+		m.setHosts(hosts)
+		m.rebuild(false)
+	}
+	if err != nil && m.status == "" {
 		m.status = err.Error()
 	}
 }
@@ -421,9 +440,10 @@ func (m *model) open(exact bool) []cmd {
 // is opened on it: pickers in new tabs list it while the session runs,
 // and this one when it returns. The listing then decides if it stays.
 // (How the session ended doesn't tell: ssh's 255 is also what a command
-// there may end with.)
+// there may end with.) With a config file that lists hosts, only that file
+// adds one.
 func (m *model) addHost(host string) {
-	if m.hostIndex(host) >= 0 {
+	if m.hostIndex(host) >= 0 || m.config.listsHosts() {
 		return
 	}
 	added, err := m.memory.add(host)
@@ -512,6 +532,9 @@ func (m model) Update(msg any) (model, []cmd) {
 		m.input.set("")
 		m.isHost = map[string]bool{}
 		cmds := m.listAll()
+		if m.status == "" && m.config.listsHosts() && m.hostIndex(msg.t.Host) < 0 && !slices.Contains(m.config.hosts, msg.t.Host) {
+			m.status = msg.t.Host + " is not listed: it isn't in the config file"
+		}
 		return m, cmds
 
 	case textMsg:
