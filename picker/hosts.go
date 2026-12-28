@@ -19,6 +19,7 @@ type session struct {
 	Name     string
 	Attached bool   // a client is attached ("*")
 	Exited   bool   // its command has ended ("+")
+	Stuck    bool   // its server doesn't answer ("?")
 	Started  string // creation time on its host, "2026-12-19 18:01:32"
 }
 
@@ -85,6 +86,8 @@ func parseList(out string) ([]session, error) {
 			s.Attached = true
 		case strings.HasPrefix(f[0], "+"):
 			s.Exited = true
+		case strings.HasPrefix(f[0], "?"):
+			s.Stuck = true
 		}
 		// control characters would reach the terminal
 		if s.Name != "" && !strings.ContainsFunc(s.Name, unicode.IsControl) {

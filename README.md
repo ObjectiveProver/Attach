@@ -120,7 +120,9 @@ Active sessions (on host my-server)
 
 `*` means someone is attached right now. `+` means the program has ended
 while nobody was attached; attaching shows its last output and returns its
-exit status. The number is the session's process id.
+exit status. The number is the session's process id. `?`, with a `-` in place
+of that number, means the session didn't answer within two seconds: it is
+stopped or stuck.
 
 Sessions are kept in `~/.attach` (set `ATTACH_SOCKET_DIR` to move them).
 Inside a session, `$ATTACH_SESSION` holds its name. `man attach` has the

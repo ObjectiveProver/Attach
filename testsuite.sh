@@ -436,6 +436,44 @@ run_test_listed() {
 
 run_test_listed
 
+# a server which does not answer is listed as such, and does not hold up the
+# others, not even when no more connections to it are possible
+run_test_stuck() {
+	check_environment || return 1;
+
+	TESTS_RUN=$((TESTS_RUN + 1))
+	echo -n "Running test stuck "
+	local server start took listed i
+	sleep 0.3 | $ATTACH stuck sleep 20 > /dev/null 2>&1
+	server=$($ATTACH | sed 1d | cut -f 3)
+	sleep 0.3 | $ATTACH other sleep 20 > /dev/null 2>&1
+	kill -STOP $server
+	start=$(date +%s)
+	for i in 1 2 3 4 5 6 7 8; do
+		$ATTACH > /dev/null &
+	done
+	wait
+	listed=$($ATTACH | sed '1d; s/^\(.\).*\t\([-0-9]\)[0-9]*\t/\1\2/; s/ [0-9]/ n/' | tr '\n' ' ')
+	$ATTACH stuck true > /dev/null 2> stuck.err < /dev/null
+	took=$(($(date +%s) - start))
+	kill -CONT $server
+	sleep 0.5
+	kill $($ATTACH | sed 1d | cut -f 3)
+	sleep 0.5
+	if [ "$listed" = " nother ?-stuck " ] && [ $took -le 12 ] && grep -q "timed out" stuck.err &&
+	   [ -z "$($ATTACH | sed 1d)" ]; then
+		rm stuck.err
+		TESTS_OK=$((TESTS_OK + 1))
+		echo "OK"
+		return 0
+	else
+		echo "'$listed' after $took s, $(cat stuck.err) FAIL"
+		return 1
+	fi
+}
+
+run_test_stuck
+
 # SIGUSR1 to the server recreates a deleted socket, with the session's state
 run_test_sigusr1() {
 	check_environment || return 1;

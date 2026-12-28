@@ -398,29 +398,85 @@ static bool xsnprintf(char *buf, size_t size, const char *fmt, ...) {
 	return true;
 }
 
+/* How long a server has to say that it is there. It does so at once, unless it
+ * is stopped or stuck. */
+#define SESSION_TIMEOUT_MS 2000
+
+/* never waits: errno is EAGAIN if too many others wait for the server, see
+ * is_busy */
 static int session_connect(const char *name) {
 	int fd;
 	struct stat sb;
 	if (!set_socket_name(&sockaddr, name) || (fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
 		return -1;
-	if (connect(fd, (struct sockaddr*)&sockaddr, sockaddr_len(&sockaddr)) == -1) {
-		if (errno == ECONNREFUSED && stat(sockaddr.sun_path, &sb) == 0 && S_ISSOCK(sb.st_mode))
+	if (set_non_blocking(fd) == -1 ||
+	    connect(fd, (struct sockaddr*)&sockaddr, sockaddr_len(&sockaddr)) == -1) {
+		int error = errno;
+		if (error == ECONNREFUSED && stat(sockaddr.sun_path, &sb) == 0 && S_ISSOCK(sb.st_mode))
 			unlink(sockaddr.sun_path);
 		close(fd);
+		errno = error;
 		return -1;
 	}
 	return fd;
 }
 
+/* whether connecting to a session failed in a way which may pass */
+static bool is_busy(int error) {
+	return error == EAGAIN || error == EWOULDBLOCK || is_shortage(error);
+}
+
+/* asks a session for the pid of its server */
+typedef struct {
+	const char *name;
+	struct stat sb;
+	int fd; /* -1 not connected */
+	PacketReader in;
+	pid_t pid; /* 0 there is no such session, -1 no answer */
+} SessionQuery;
+
+/* goes on as far as possible without waiting, returns whether that was all */
+static bool session_ask(SessionQuery *q) {
+	if (q->fd == -1 && (q->fd = session_connect(q->name)) == -1) {
+		if (is_busy(errno))
+			return false;
+		q->pid = 0;
+		return true;
+	}
+	enum PacketStatus status = recv_packet(q->fd, &q->in);
+	if (status == PACKET_PARTIAL)
+		return false;
+	q->pid = status == PACKET_READY && q->in.pkt.type == MSG_PID ? (pid_t)q->in.pkt.u.l : 0;
+	close(q->fd);
+	q->fd = -1;
+	return true;
+}
+
+/* All are asked at once and share the time limit: however many servers are
+ * stuck, the others have all of it to answer. */
+static void sessions_ask(SessionQuery *queries, size_t n) {
+	int64_t due = now_ms() + SESSION_TIMEOUT_MS;
+	for (;;) {
+		bool all = true;
+		for (SessionQuery *q = queries; q < queries + n; q++) {
+			if (q->pid == -1 && !session_ask(q))
+				all = false;
+		}
+		if (all || now_ms() >= due)
+			break;
+		poll(NULL, 0, 1);
+	}
+	for (SessionQuery *q = queries; q < queries + n; q++) {
+		if (q->fd != -1)
+			close(q->fd);
+	}
+}
+
+/* the pid of the session's server, 0 if there is none, -1 if it is stuck */
 static pid_t session_exists(const char *name) {
-	PacketReader in = { .len = 0 };
-	pid_t pid = 0;
-	if ((server.socket = session_connect(name)) == -1)
-		return pid;
-	if (recv_packet(server.socket, &in) == PACKET_READY && in.pkt.type == MSG_PID)
-		pid = (pid_t)in.pkt.u.l;
-	close(server.socket);
-	return pid;
+	SessionQuery q = { .name = name, .fd = -1, .pid = -1 };
+	sessions_ask(&q, 1);
+	return q.pid;
 }
 
 static bool create_socket_dir(struct sockaddr_un *addr) {
@@ -547,8 +603,9 @@ static bool create_session(const char *name, char * const argv[]) {
 	char errormsg[255];
 	struct sigaction sa;
 
-	if (session_exists(name)) {
-		errno = EADDRINUSE;
+	pid_t existing = session_exists(name);
+	if (existing) {
+		errno = existing == -1 ? ETIMEDOUT : EADDRINUSE;
 		return false;
 	}
 
@@ -666,10 +723,12 @@ static bool create_session(const char *name, char * const argv[]) {
 static bool attach_session(const char *name) {
 	if (server.socket > 0)
 		close(server.socket);
-	if ((server.socket = session_connect(name)) == -1)
-		return false;
-	if (set_non_blocking(server.socket) == -1)
-		return false;
+	int64_t due = now_ms() + SESSION_TIMEOUT_MS;
+	while ((server.socket = session_connect(name)) == -1) {
+		if (!is_busy(errno) || now_ms() >= due)
+			return false;
+		shortage_pause();
+	}
 
 	struct sigaction sa;
 	sa.sa_flags = 0;
@@ -752,23 +811,41 @@ static int list_session(void) {
 	int n = scandir(sockaddr.sun_path, &namelist, session_filter, session_comparator);
 	if (n < 0)
 		die("list-session");
-	printf("Active sessions (on host %s)\n", server.host+1);
-	while (n--) {
-		struct stat sb; char buf[255];
-		if (stat(namelist[n]->d_name, &sb) == 0 && S_ISSOCK(sb.st_mode)) {
-			strftime(buf, sizeof(buf), "%a%t %F %T", localtime(&sb.st_mtime));
-			char status = ' ';
-			namelist[n]->d_name[session_name_len(namelist[n]->d_name)] = '\0';
-			pid_t pid = session_exists(namelist[n]->d_name);
-			if (sb.st_mode & S_IXUSR)
-				status = '*';
-			else if (sb.st_mode & S_IXGRP)
-				status = '+';
-			if (pid)
-				printf("%c %s\t%jd\t%s\n", status, buf, (intmax_t)pid, namelist[n]->d_name);
-		}
-		free(namelist[n]);
+	size_t count = 0;
+	SessionQuery *queries = calloc((size_t)n + 1, sizeof *queries);
+	if (!queries)
+		die("list-session");
+	for (int i = n; i-- > 0;) {
+		SessionQuery *q = &queries[count];
+		char *name = namelist[i]->d_name;
+		if (stat(name, &q->sb) == -1 || !S_ISSOCK(q->sb.st_mode))
+			continue;
+		name[session_name_len(name)] = '\0';
+		q->name = name;
+		q->fd = q->pid = -1;
+		count++;
 	}
+	sessions_ask(queries, count);
+
+	printf("Active sessions (on host %s)\n", server.host+1);
+	for (SessionQuery *q = queries; q < queries + count; q++) {
+		char started[255], pid[32] = "-", status = ' ';
+		if (q->pid == 0)
+			continue;
+		strftime(started, sizeof(started), "%a%t %F %T", localtime(&q->sb.st_mtime));
+		if (q->pid == -1)
+			status = '?';
+		else if (q->sb.st_mode & S_IXUSR)
+			status = '*';
+		else if (q->sb.st_mode & S_IXGRP)
+			status = '+';
+		if (q->pid != -1)
+			snprintf(pid, sizeof pid, "%jd", (intmax_t)q->pid);
+		printf("%c %s\t%s\t%s\n", status, started, pid, q->name);
+	}
+	free(queries);
+	while (n--)
+		free(namelist[n]);
 	free(namelist);
 	return 0;
 }

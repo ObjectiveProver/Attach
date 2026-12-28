@@ -67,19 +67,36 @@ func TestNeedsHostCheck(t *testing.T) {
 	}
 }
 
+// A session's row says what state it is in.
+func TestSessionState(t *testing.T) {
+	m := testModel("")
+	m.hosts[0] = hostEntry{name: "vm", state: hostReady, sessions: []session{
+		{Name: "used", Attached: true}, {Name: "over", Exited: true}, {Name: "stopped", Stuck: true}, {Name: "idle"},
+	}}
+	m.rebuild(true)
+	rows := plain(strings.Join(m.View(), "\n"))
+	for name, state := range map[string]string{"used": "attached", "over": "exited", "stopped": "not answering"} {
+		if !regexp.MustCompile(name + ` +` + state).MatchString(rows) {
+			t.Errorf("%s isn't %s:\n%s", name, state, rows)
+		}
+	}
+}
+
 func TestParseList(t *testing.T) {
 	out := "Active sessions (on host vm)\n" +
 		"* Sat\t 2026-12-19 18:01:32\t25283\tmain\n" +
 		"  Sat\t 2026-12-19 04:36:38\t17264\tattach\n" +
-		"+ Fri\t 2026-12-18 10:00:00\t0\tdone\n"
+		"+ Fri\t 2026-12-18 10:00:00\t0\tdone\n" +
+		"? Thu\t 2026-12-17 09:00:00\t-\tstopped\n"
 	got, err := parseList(out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []session{
-		{"main", true, false, "2026-12-19 18:01:32"},
-		{"attach", false, false, "2026-12-19 04:36:38"},
-		{"done", false, true, "2026-12-18 10:00:00"},
+		{Name: "main", Attached: true, Started: "2026-12-19 18:01:32"},
+		{Name: "attach", Started: "2026-12-19 04:36:38"},
+		{Name: "done", Exited: true, Started: "2026-12-18 10:00:00"},
+		{Name: "stopped", Stuck: true, Started: "2026-12-17 09:00:00"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
@@ -93,7 +110,7 @@ func TestParseList(t *testing.T) {
 		t.Errorf("empty list: %v %v", s, err)
 	}
 	out = "Welcome to vm\n" + out + "  Fri\t 2026-12-18 10:00:00\t7\ta\x1b[31mb\n"
-	if s, err := parseList(out); err != nil || len(s) != 3 {
+	if s, err := parseList(out); err != nil || len(s) != 4 {
 		t.Errorf("after a greeting: %v %v", s, err)
 	}
 	if _, err := parseList("bash: attach: command not found\n"); err == nil {

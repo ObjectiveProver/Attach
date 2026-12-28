@@ -764,6 +764,9 @@ func (m model) renderRow(i, w int) string {
 		if s.Exited {
 			meta = append(meta, stExited.render("exited"))
 		}
+		if s.Stuck {
+			meta = append(meta, stFailed.render("not answering"))
+		}
 		if t := shortTime(s.Started); t != "" {
 			meta = append(meta, stDim.render(t))
 		}

@@ -109,6 +109,11 @@ indicate that at least one client is currently connected.
 A plus sign
 .Pq +
 signals that the command terminated while no client was connected.
+A question mark
+.Pq \&?
+stands for a session whose server did not answer within two seconds, with a
+.Sq -
+in place of its PID.
 The next column shows the PID of the server process, followed by the session
 .Ic name .
 .

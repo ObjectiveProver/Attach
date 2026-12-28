@@ -3,12 +3,6 @@
 Open ends from the review of December 2026, in the order they seem worth doing. Tick them off or remove them
 here when done.
 
-## Robustness
-
-- [ ] **Time limit for the session list.** `attach` waits for every server to answer, so a stuck one hangs the
-      list for all (`session_exists` in `attach.c`). The causes found are fixed, but servers started before
-      that keep running the old code until their session ends.
-
 ## Behaviour
 
 - [ ] **Names that always resolve.** Some networks' DNS answers for any name. The picker then takes what is

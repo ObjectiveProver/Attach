@@ -2,7 +2,7 @@
 
 _attach_sessions() {
   declare -a sessions
-  sessions=( $(attach | sed '1d;s/.*\t[0-9][0-9]*\t//') )
+  sessions=( $(attach | sed '1d;s/.*\t[-0-9][0-9]*\t//') )
   _describe -t session 'session' sessions
 }
 
