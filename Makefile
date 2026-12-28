@@ -84,8 +84,15 @@ bin/%/attach-picker: ${PICKER_SRC}
 	CGO_ENABLED=0 GOOS=$(word 1,$(subst -, ,$*)) GOARCH=$(word 2,$(subst -, ,$*)) \
 		${GO} -C picker build -trimpath -buildvcs=false -ldflags "-s -w" -o $(CURDIR)/$@ .
 
+# the sources have none of these warnings, see check; signal handlers and
+# callbacks have parameters they don't use
+CFLAGS_WARN = -Wall -Wextra -pedantic -Wno-unused-parameter -Wconversion \
+	-Wsign-conversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
+	-Wold-style-definition -Wpointer-arith -Wcast-qual -Wwrite-strings \
+	-Wundef -Wvla -Wformat=2 -Wdouble-promotion
+
 # ./attach with debug output on stderr, for development
-CFLAGS_DEBUG ?= -UNDEBUG -O0 -g -Wall -Wextra -pedantic -Wno-unused-parameter -Wno-sign-compare
+CFLAGS_DEBUG ?= -UNDEBUG -O0 -g ${CFLAGS_WARN}
 
 debug: *.c
 	${CC_STATIC} ${CFLAGS_STD} ${CFLAGS_DEBUG} ${SRC} -static ${LDFLAGS_STD} -o attach
@@ -129,6 +136,45 @@ fuzz: $(addprefix fuzz/out/,${FUZZ_TARGETS})
 	@for t in ${FUZZ_TARGETS}; do \
 		echo "$$t: $$(cat fuzz/out/$$t-*.log | awk '/number_of_executed_units/ {n += $$2} END {print n+0}') runs"; done
 	@! cat fuzz/out/crash-*.txt 2>/dev/null
+
+# Everything that finds mistakes without looking for a certain one: warnings of
+# the compilers, their analyzers, and the test suite on a build which stops at
+# memory errors and undefined behaviour. Needs gcc, clang and, as test, a
+# terminal whose input stays open.
+check: check-warnings check-analyzers check-sanitizers
+
+CHECK_SRC = ${SRC} fuzz/fuzz.c
+
+check-warnings:
+	@for f in ${CHECK_SRC}; do for n in -DNDEBUG -UNDEBUG; do \
+		for c in "gcc -O2" "${CC_STATIC} -O2" "${CLANG}"; do \
+			echo "$$c $$n $$f"; \
+			$$c ${CFLAGS_STD} $$n ${CFLAGS_WARN} -Werror -c $$f -o /dev/null || exit 1; \
+		done; done; done
+
+# clang's analyzer only warns, whatever it finds
+check-analyzers:
+	gcc ${CFLAGS_STD} -O2 -fanalyzer -Werror -c ${SRC} -o /dev/null
+	@echo "${CLANG} --analyze ${SRC}"
+	@out=$$(${CLANG} ${CFLAGS_STD} --analyze -Xclang -analyzer-output=text ${SRC} 2>&1); \
+		test -z "$$out" || { echo "$$out"; exit 1; }
+
+# The name of the program decides that of the folder of its sessions. A server
+# has no terminal to report to, so reports go to files; those of earlier runs
+# are older than the file start.
+SANITIZED = fuzz/out/sanitized
+
+${SANITIZED}/bin/attach: *.c
+	@mkdir -p $(@D)
+	${CC} ${CFLAGS_STD} ${CFLAGS_FUZZ} ${SRC} -o $@ -lutil
+
+check-sanitizers: ${SANITIZED}/bin/attach
+	@touch ${SANITIZED}/start
+	@log=log_path=$(CURDIR)/${SANITIZED}/report; \
+		ATTACH_SOCKET_DIR=$(CURDIR)/${SANITIZED} ASAN_OPTIONS=$$log UBSAN_OPTIONS=$$log \
+			./testsuite.sh ${SANITIZED}/bin/attach
+	@reports=$$(find ${SANITIZED} -name 'report.*' -newer ${SANITIZED}/start); \
+		test -z "$$reports" || { cat $$reports; exit 1; }
 
 # adds what fuzzing found that reaches new code to the inputs kept
 fuzz-corpus: $(addprefix fuzz/out/,${FUZZ_TARGETS})
@@ -225,4 +271,4 @@ uninstall:
 	@echo removing zsh completion file from ${DESTDIR}${SHAREDIR}/zsh/site-functions
 	@rm -f ${DESTDIR}${SHAREDIR}/zsh/site-functions/_attach
 
-.PHONY: all static build picker clean debug test test-picker test-corpus fuzz fuzz-corpus dist checkdest install installdirs uninstall
+.PHONY: all static build picker clean debug test test-picker test-corpus check check-warnings check-analyzers check-sanitizers fuzz fuzz-corpus dist checkdest install installdirs uninstall

@@ -102,6 +102,11 @@ typedef struct {
 static bool vt_is_event(const char *s, size_t len);
 static bool vt_is_query(const char *s, size_t len);
 
+/* bytes in [from, to) */
+static size_t span(const char *from, const char *to) {
+	return (size_t)(to - from);
+}
+
 static void vt_text(VtSink *sink, const char *buf, size_t len) {
 	if (len > 0)
 		sink->text(sink->data, buf, len);
@@ -142,12 +147,12 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 	const char *end = buf + len;
 	while (buf < end) {
 		if (s->state == VT_GROUND) {
-			const char *esc = memchr(buf, VT_ESC, end - buf);
+			const char *esc = memchr(buf, VT_ESC, span(buf, end));
 			if (!esc) {
-				vt_text(sink, buf, end - buf);
+				vt_text(sink, buf, span(buf, end));
 				return;
 			}
-			vt_text(sink, buf, esc - buf);
+			vt_text(sink, buf, span(buf, esc));
 			buf = esc + 1;
 			vt_begin(s);
 			continue;
@@ -158,7 +163,7 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 			while (p < end && *p != '\a' && *p != VT_ESC)
 				p++;
 			if (!s->drop)
-				vt_text(sink, buf, p - buf);
+				vt_text(sink, buf, span(buf, p));
 			buf = p;
 			if (p == end)
 				return;
@@ -174,7 +179,7 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 		}
 
 		char c = *buf++;
-		unsigned char u = c;
+		unsigned char u = (unsigned char)c;
 
 		switch (s->state) {
 		case VT_ESCAPE:
@@ -268,7 +273,7 @@ static void vt_feed(VtScanner *s, const char *buf, size_t len, VtSink *sink) {
 static size_t vt_pending(const VtScanner *s, bool sent, char *buf, size_t size) {
 	size_t len = 0;
 	if ((s->state == VT_PASS || s->state == VT_PASS_ESC) && (s->drop || !sent))
-		len = snprintf(buf, size, VT_UNKNOWN_STRING);
+		len = (size_t)snprintf(buf, size, VT_UNKNOWN_STRING);
 	if (s->state == VT_PASS_ESC) {
 		buf[len++] = VT_ESC;
 	} else if (s->state != VT_GROUND && s->state != VT_PASS && s->len + 1 <= size) {
@@ -351,7 +356,7 @@ static bool vt_is_query(const char *s, size_t len) {
 	case ']': { /* colour and clipboard queries have ? in place of a value */
 		const char *p = s + 2, *end = s + len - (s[len-1] == '\a' ? 1 : 2);
 		while (p < end) {
-			const char *f = memchr(p, ';', end - p);
+			const char *f = memchr(p, ';', span(p, end));
 			if (!f)
 				f = end;
 			if (f - p == 1 && *p == '?')
@@ -366,11 +371,11 @@ static bool vt_is_query(const char *s, size_t len) {
 		if (len < 3 || s[2] != 'G')
 			return false;
 		const char *p = s + 3, *end = s + len;
-		const char *semi = memchr(p, ';', end - p);
+		const char *semi = memchr(p, ';', span(p, end));
 		if (semi)
 			end = semi;
 		while (p < end) {
-			const char *f = memchr(p, ',', end - p);
+			const char *f = memchr(p, ',', span(p, end));
 			if (!f)
 				f = end;
 			if (f - p == 3 && !memcmp(p, "a=q", 3))
@@ -506,7 +511,7 @@ static void modes_seq(void *data, const char *s, size_t len) {
 #define APPEND(...) do { \
 		int r = snprintf(buf + len, size - len, __VA_ARGS__); \
 		if (r > 0) \
-			len = len + r < size ? len + r : size - 1; \
+			len = (size_t)r < size - len ? len + (size_t)r : size - 1; \
 	} while (0)
 
 static size_t kitty_restore_sequence(const KittyKeyboard *k, char *buf, size_t size) {
@@ -572,7 +577,7 @@ static void replay_discard(Replay *r, size_t n) {
 	if (cut > 0 && cut < limit) {
 		const char *nl = memchr(p + cut - 1, '\n', limit - cut + 1);
 		if (nl)
-			cut = nl - p + 1;
+			cut = span(p, nl) + 1;
 	}
 	replay_scan_discarded(r, p, cut);
 	while (cut < avail && (r->out.state != VT_GROUND || ((unsigned char)p[cut] & 0xc0) == 0x80)) {
@@ -605,8 +610,8 @@ static void replay_record_text(void *data, const char *buf, size_t len) {
 	Replay *r = data;
 	const char *bel;
 	while (r->in.state != VT_PASS && (bel = memchr(buf, '\a', len))) {
-		replay_record(r, buf, bel - buf);
-		len -= bel + 1 - buf;
+		replay_record(r, buf, span(buf, bel));
+		len -= span(buf, bel) + 1;
 		buf = bel + 1;
 	}
 	replay_record(r, buf, len);

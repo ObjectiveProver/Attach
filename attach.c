@@ -58,9 +58,9 @@ static const char KEY_DETACH = CTRL('\\');
  * sessions in it are neither listed nor found until it is again. The "attach"
  * is the name the program was started as, one renamed has its own sessions. */
 static struct Dir {
-	char *path;    /* fixed (absolute) path to a directory */
-	char *env;     /* environment variable to use if (set) */
-	bool personal; /* if false a user owned sub directory will be created */
+	const char *path; /* fixed (absolute) path to a directory */
+	const char *env;  /* environment variable to use if (set) */
+	bool personal;    /* if false a user owned sub directory will be created */
 } socket_dirs[] = {
 	{ .env  = "ATTACH_SOCKET_DIR", false },
 	{ .env  = "HOME",              true  },
@@ -160,13 +160,14 @@ static struct sockaddr_un sockaddr = {
 	.sun_family = AF_UNIX,
 };
 
-static bool set_socket_name(struct sockaddr_un *sockaddr, const char *name);
+static bool set_socket_name(struct sockaddr_un *addr, const char *name);
 static void die(const char *s);
+__attribute__((format(printf, 1, 2)))
 static void info(const char *str, ...);
 
 #include "debug.c"
 
-static inline size_t packet_header_size() {
+static inline size_t packet_header_size(void) {
 	return offsetof(Packet, u);
 }
 
@@ -175,10 +176,10 @@ static size_t packet_size(Packet *pkt) {
 }
 
 static ssize_t write_all(int fd, const char *buf, size_t len) {
-	debug("write_all(%d)\n", len);
-	ssize_t ret = len;
-	while (len > 0) {
-		ssize_t res = write(fd, buf, len);
+	debug("write_all(%zu)\n", len);
+	size_t done = 0;
+	while (done < len) {
+		ssize_t res = write(fd, buf + done, len - done);
 		if (res < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK) {
 				poll(&(struct pollfd){ .fd = fd, .events = POLLOUT }, 1, -1);
@@ -189,29 +190,27 @@ static ssize_t write_all(int fd, const char *buf, size_t len) {
 			return -1;
 		}
 		if (res == 0)
-			return ret - len;
-		buf += res;
-		len -= res;
+			break;
+		done += (size_t)res;
 	}
-	return ret;
+	return (ssize_t)done;
 }
 
 static ssize_t read_all(int fd, char *buf, size_t len) {
-	debug("read_all(%d)\n", len);
-	ssize_t ret = len;
-	while (len > 0) {
-		ssize_t res = read(fd, buf, len);
+	debug("read_all(%zu)\n", len);
+	size_t done = 0;
+	while (done < len) {
+		ssize_t res = read(fd, buf + done, len - done);
 		if (res < 0) {
 			if (errno == EINTR)
 				continue;
 			return -1;
 		}
 		if (res == 0)
-			return ret - len;
-		buf += res;
-		len -= res;
+			break;
+		done += (size_t)res;
 	}
-	return ret;
+	return (ssize_t)done;
 }
 
 /* Reads the next packet, or as much of it as there is. On a blocking socket
@@ -235,7 +234,7 @@ static enum PacketStatus recv_packet(int socket, PacketReader *in) {
 			return PACKET_PARTIAL;
 		if (res <= 0)
 			return PACKET_ERROR;
-		in->len += res;
+		in->len += (size_t)res;
 	}
 }
 
@@ -280,7 +279,7 @@ static bool queue_flush(Queue *q, int fd) {
 			return true;
 		if (res <= 0)
 			return false;
-		q->start += res;
+		q->start += (size_t)res;
 	}
 	queue_clear(q);
 	return true;
@@ -291,6 +290,22 @@ static int64_t now_ms(void) {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* the address of a socket, without what is not used of its path */
+static socklen_t sockaddr_len(const struct sockaddr_un *addr) {
+	return (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(addr->sun_path) + 1);
+}
+
+/* FD_SET and FD_ISSET, whose macros convert between signed and unsigned */
+static void fds_add(int fd, fd_set *set, int *max) {
+	FD_SET((unsigned int)fd, set);
+	if (fd > *max)
+		*max = fd;
+}
+
+static bool fds_has(int fd, const fd_set *set) {
+	return FD_ISSET((unsigned int)fd, set);
 }
 
 #include "client.c"
@@ -318,6 +333,7 @@ static void usage(void) {
 	exit(EXIT_FAILURE);
 }
 
+__attribute__((format(printf, 3, 4)))
 static bool xsnprintf(char *buf, size_t size, const char *fmt, ...) {
 	va_list ap;
 	if (size > INT_MAX)
@@ -325,9 +341,9 @@ static bool xsnprintf(char *buf, size_t size, const char *fmt, ...) {
 	va_start(ap, fmt);
 	int n = vsnprintf(buf, size, fmt, ap);
 	va_end(ap);
-	if (n == -1)
+	if (n < 0)
 		return false;
-	if (n >= size) {
+	if ((size_t)n >= size) {
 		errno = ENAMETOOLONG;
 		return false;
 	}
@@ -339,8 +355,7 @@ static int session_connect(const char *name) {
 	struct stat sb;
 	if (!set_socket_name(&sockaddr, name) || (fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
 		return -1;
-	socklen_t socklen = offsetof(struct sockaddr_un, sun_path) + strlen(sockaddr.sun_path) + 1;
-	if (connect(fd, (struct sockaddr*)&sockaddr, socklen) == -1) {
+	if (connect(fd, (struct sockaddr*)&sockaddr, sockaddr_len(&sockaddr)) == -1) {
 		if (errno == ECONNREFUSED && stat(sockaddr.sun_path, &sb) == 0 && S_ISSOCK(sb.st_mode))
 			unlink(sockaddr.sun_path);
 		close(fd);
@@ -355,18 +370,18 @@ static pid_t session_exists(const char *name) {
 	if ((server.socket = session_connect(name)) == -1)
 		return pid;
 	if (recv_packet(server.socket, &in) == PACKET_READY && in.pkt.type == MSG_PID)
-		pid = in.pkt.u.l;
+		pid = (pid_t)in.pkt.u.l;
 	close(server.socket);
 	return pid;
 }
 
-static bool create_socket_dir(struct sockaddr_un *sockaddr) {
-	sockaddr->sun_path[0] = '\0';
+static bool create_socket_dir(struct sockaddr_un *addr) {
+	addr->sun_path[0] = '\0';
 	int socketfd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (socketfd == -1)
 		return false;
 
-	const size_t maxlen = sizeof(sockaddr->sun_path);
+	const size_t maxlen = sizeof(addr->sun_path);
 	uid_t uid = getuid();
 	struct passwd *pw = getpwuid(uid);
 
@@ -382,36 +397,36 @@ static bool create_socket_dir(struct sockaddr_un *sockaddr) {
 		}
 		if (!dir->path || !dir->path[0])
 			continue;
-		if (!xsnprintf(sockaddr->sun_path, maxlen, "%s/%s%s/", dir->path, ishome ? "." : "", server.name))
+		if (!xsnprintf(addr->sun_path, maxlen, "%s/%s%s/", dir->path, ishome ? "." : "", server.name))
 			continue;
 		mode_t mask = umask(0);
-		int r = mkdir(sockaddr->sun_path, dir->personal ? S_IRWXU : S_IRWXU|S_IRWXG|S_IRWXO|S_ISVTX);
+		int r = mkdir(addr->sun_path, dir->personal ? S_IRWXU : S_IRWXU|S_IRWXG|S_IRWXO|S_ISVTX);
 		umask(mask);
 		if (r != 0 && errno != EEXIST)
 			continue;
-		if (lstat(sockaddr->sun_path, &sb) != 0)
+		if (lstat(addr->sun_path, &sb) != 0)
 			continue;
 		if (!S_ISDIR(sb.st_mode)) {
 			errno = ENOTDIR;
 			continue;
 		}
 
-		size_t dirlen = strlen(sockaddr->sun_path);
+		size_t dirlen = strlen(addr->sun_path);
 		if (!dir->personal) {
 			/* create subdirectory only accessible to user */
-			if (pw && !xsnprintf(sockaddr->sun_path+dirlen, maxlen-dirlen, "%s/", pw->pw_name))
+			if (pw && !xsnprintf(addr->sun_path+dirlen, maxlen-dirlen, "%s/", pw->pw_name))
 				continue;
-			if (!pw && !xsnprintf(sockaddr->sun_path+dirlen, maxlen-dirlen, "%d/", uid))
+			if (!pw && !xsnprintf(addr->sun_path+dirlen, maxlen-dirlen, "%d/", uid))
 				continue;
-			if (mkdir(sockaddr->sun_path, S_IRWXU) != 0 && errno != EEXIST)
+			if (mkdir(addr->sun_path, S_IRWXU) != 0 && errno != EEXIST)
 				continue;
-			if (lstat(sockaddr->sun_path, &sb) != 0)
+			if (lstat(addr->sun_path, &sb) != 0)
 				continue;
 			if (!S_ISDIR(sb.st_mode)) {
 				errno = ENOTDIR;
 				continue;
 			}
-			dirlen = strlen(sockaddr->sun_path);
+			dirlen = strlen(addr->sun_path);
 		}
 
 		if (sb.st_uid != uid || sb.st_mode & (S_IRWXG|S_IRWXO)) {
@@ -419,15 +434,14 @@ static bool create_socket_dir(struct sockaddr_un *sockaddr) {
 			continue;
 		}
 
-		if (!xsnprintf(sockaddr->sun_path+dirlen, maxlen-dirlen, ".attach-%d", getpid()))
+		if (!xsnprintf(addr->sun_path+dirlen, maxlen-dirlen, ".attach-%d", getpid()))
 			continue;
 
-		socklen_t socklen = offsetof(struct sockaddr_un, sun_path) + strlen(sockaddr->sun_path) + 1;
-		if (bind(socketfd, (struct sockaddr*)sockaddr, socklen) == -1)
+		if (bind(socketfd, (struct sockaddr*)addr, sockaddr_len(addr)) == -1)
 			continue;
-		unlink(sockaddr->sun_path);
+		unlink(addr->sun_path);
 		close(socketfd);
-		sockaddr->sun_path[dirlen] = '\0';
+		addr->sun_path[dirlen] = '\0';
 		return true;
 	}
 
@@ -437,25 +451,25 @@ static bool create_socket_dir(struct sockaddr_un *sockaddr) {
 
 /* Also sets the environment variables the application finds: the server
  * inherits them from the client which creates the session. */
-static bool set_socket_name(struct sockaddr_un *sockaddr, const char *name) {
-	const size_t maxlen = sizeof(sockaddr->sun_path);
+static bool set_socket_name(struct sockaddr_un *addr, const char *name) {
+	const size_t maxlen = sizeof(addr->sun_path);
 
 	/* names are file names in the socket directory, never paths */
 	if (!name[0] || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) {
 		errno = EINVAL;
 		return false;
 	}
-	if (!create_socket_dir(sockaddr))
+	if (!create_socket_dir(addr))
 		return false;
-	if (strlen(sockaddr->sun_path) + strlen(name) + strlen(server.host) >= maxlen) {
+	if (strlen(addr->sun_path) + strlen(name) + strlen(server.host) >= maxlen) {
 		errno = ENAMETOOLONG;
 		return false;
 	}
-	strncat(sockaddr->sun_path, name, maxlen - strlen(sockaddr->sun_path) - 1);
-	strncat(sockaddr->sun_path, server.host, maxlen - strlen(sockaddr->sun_path) - 1);
+	strncat(addr->sun_path, name, maxlen - strlen(addr->sun_path) - 1);
+	strncat(addr->sun_path, server.host, maxlen - strlen(addr->sun_path) - 1);
 
 	setenv("ATTACH_SESSION", name, 1);
-	setenv("ATTACH_SOCKET", sockaddr->sun_path, 1);
+	setenv("ATTACH_SOCKET", addr->sun_path, 1);
 
 	return true;
 }
@@ -489,7 +503,7 @@ static bool create_session(const char *name, char * const argv[]) {
 	case 0: /* child process */
 		setsid();
 		close(client_pipe[0]);
-		switch ((pid = fork())) {
+		switch (fork()) {
 		case 0: /* child process */
 			if (pipe(server_pipe) == -1) {
 				snprintf(errormsg, sizeof(errormsg), "server-pipe: %s\n", strerror(errno));
@@ -576,7 +590,7 @@ static bool create_session(const char *name, char * const argv[]) {
 		while (waitpid(pid, NULL, 0) == -1 && errno == EINTR);
 		ssize_t len = read_all(client_pipe[0], errormsg, sizeof(errormsg));
 		if (len > 0) {
-			write_all(STDERR_FILENO, errormsg, len);
+			write_all(STDERR_FILENO, errormsg, (size_t)len);
 			unlink(sockaddr.sun_path);
 			exit(EXIT_FAILURE);
 		}
@@ -603,7 +617,7 @@ static bool attach_session(const char *name) {
 	sigaction(SIGWINCH, &sa, NULL);
 	sa.sa_handler = client_sigterm_handler;
 	sigaction(SIGTERM, &sa, NULL);
-	sa.sa_flags = SA_RESETHAND;
+	sa.sa_flags = (int)SA_RESETHAND;
 	sa.sa_handler = client_crash_handler;
 	sigaction(SIGILL, &sa, NULL);
 	sigaction(SIGSEGV, &sa, NULL);
@@ -712,10 +726,11 @@ int main(int argc, char *argv[]) {
 	char **cmd = NULL;
 
 	/* without a command run $ATTACH_CMD, else the user's shell */
-	char *default_cmd[4] = { "/bin/sh", "-c", getenv("ATTACH_CMD"), NULL };
+	char sh[] = "/bin/sh", sh_command[] = "-c", default_shell[] = ATTACH_DEFAULT_SHELL;
+	char *default_cmd[4] = { sh, sh_command, getenv("ATTACH_CMD"), NULL };
 	if (!default_cmd[2] || !default_cmd[2][0]) {
 		char *shell = getenv("SHELL");
-		default_cmd[0] = shell && shell[0] ? shell : ATTACH_DEFAULT_SHELL;
+		default_cmd[0] = shell && shell[0] ? shell : default_shell;
 		default_cmd[1] = NULL;
 	}
 
@@ -738,7 +753,8 @@ int main(int argc, char *argv[]) {
 	/* without a session name list the sessions */
 	if (optind >= argc)
 		exit(list_session());
-	server.session_name = argv[optind];
+	const char *name = argv[optind];
+	server.session_name = name;
 
 	/* if yet more trailing arguments, they must be the command */
 	if (optind + 1 < argc)
@@ -746,7 +762,7 @@ int main(int argc, char *argv[]) {
 	else
 		cmd = default_cmd;
 
-	if (session_is_own(server.session_name)) {
+	if (session_is_own(name)) {
 		info("already inside this session (unset $ATTACH_SOCKET to attach anyway)");
 		return EXIT_FAILURE;
 	}
@@ -764,11 +780,11 @@ int main(int argc, char *argv[]) {
 	replay_init(&server.replay, REPLAY_BUFFER_SIZE);
 
 	/* attach to the session, or create it if there is none */
-	if (attach_session(server.session_name))
+	if (attach_session(name))
 		return 0;
-	if (!create_session(server.session_name, cmd))
+	if (!create_session(name, cmd))
 		die("create-session");
-	if (!attach_session(server.session_name))
+	if (!attach_session(name))
 		die("attach-session");
 
 	return 0;

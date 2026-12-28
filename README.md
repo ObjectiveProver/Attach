@@ -350,6 +350,10 @@ For development:
   those), and the inputs kept from fuzzing (`make test-corpus`). On Linux
   the picker's tests also run it in a terminal of its own, with scripts in
   place of `ssh` and the shell.
+- `make check` looks for mistakes in the C code: the warnings of GCC and
+  clang (the sources have none), the analyzers of both, and the test suite on
+  a build that stops at memory errors and undefined behaviour. It needs both
+  compilers and, as `make test`, a terminal whose input stays open.
 - `make fuzz` feeds random input to the parsers for a minute and needs
   clang. Worth running after changing `replay.c`, the search for the
   detach key or how packets are read; `FUZZ_TIME=600` runs it for longer.

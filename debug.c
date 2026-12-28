@@ -1,3 +1,6 @@
+__attribute__((format(printf, 1, 2)))
+static void debug(const char *errstr, ...);
+
 #ifdef NDEBUG
 static void debug(const char *errstr, ...) { }
 static void print_packet(const char *prefix, Packet *pkt) { }

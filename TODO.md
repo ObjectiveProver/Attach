@@ -11,9 +11,6 @@ here when done.
 - [ ] **Time limit for the session list.** `attach` waits for every server to answer, so a stuck one hangs the
       list for all (`session_exists` in `attach.c`). The causes found are fixed, but servers started before
       that keep running the old code until their session ends.
-- [ ] **Strict compiler warnings.** `-Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes` and the like
-      gave 75, mostly number conversions. Fix them, then add a `make check` with those warnings, the GCC and
-      Clang analyzers, and the suite on a build with sanitizers.
 
 ## Behaviour
 
@@ -29,11 +26,3 @@ here when done.
 - [ ] **Replayed lines wrap differently** if the window size changed while detached, until the program redraws.
 
 Sessions don't survive a reboot. That comes with the design, there is no plan to change it.
-
-## To check outside the VM
-
-- [ ] **The picker on macOS.** `bin/darwin-arm64/attach-picker` is only built on the VM, never run there, and the
-      tests that run it in a terminal are for Linux. Its own terminal code has a part for macOS
-      (`picker/terminal_darwin.go`). Check the list, the arrow keys, Enter, Ctrl+O, pasting a `host:name`,
-      resizing the window, typing right after Enter (it goes to the session), detaching, Ctrl+C while ssh
-      connects, that Esc leaves a shell that works normally, and that `--check-config` asks before it writes.

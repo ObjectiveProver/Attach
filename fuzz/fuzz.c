@@ -15,6 +15,7 @@
 /* small, so that short inputs already overflow the record of output */
 #define REPLAY_MIN_SIZE 64
 #define REPLAY_ALIGN_MAX 64
+int main(int argc, char *argv[]);
 #include "../attach.c"
 #undef main
 
@@ -58,7 +59,8 @@ static void check_modes(const TermModes *m) {
 static bool same_modes(const TermModes *a, const TermModes *b) {
 	for (int i = 0; i < 2; i++) {
 		if (a->kitty[i].idx != b->kitty[i].idx ||
-		    memcmp(a->kitty[i].flags, b->kitty[i].flags, (a->kitty[i].idx + 1) * sizeof a->kitty[i].flags[0]))
+		    memcmp(a->kitty[i].flags, b->kitty[i].flags,
+		           ((size_t)a->kitty[i].idx + 1) * sizeof a->kitty[i].flags[0]))
 			return false;
 	}
 	return !memcmp(a->dec, b->dec, sizeof a->dec) && a->alt_screen == b->alt_screen &&
@@ -244,14 +246,14 @@ static void fuzz_input(const uint8_t *data, size_t len) {
 	for (size_t n; start < len; start += n) {
 		n = piece(len - start);
 		if ((cut = client_find_detach_key(buf + start, n)) != -1) {
-			CHECK(cut >= 0 && cut < n);
+			CHECK(cut >= 0 && cut < (ssize_t)n);
 			break;
 		}
 	}
 	CHECK((whole == -1) == (cut == -1));
 	/* what came before the key is passed on, but not the key */
 	if (cut != -1)
-		CHECK(start + cut == (whole > start ? whole : start));
+		CHECK(start + (size_t)cut == ((size_t)whole > start ? (size_t)whole : start));
 }
 
 /* packets through queues and sockets which take a part at a time */
@@ -284,7 +286,7 @@ static void fuzz_packets(const uint8_t *data, size_t len) {
 	for (size_t i = 0; i + 4 <= len || queue_len(&q) > 0 || nrecv < nsent;) {
 		if (i + 4 <= len && total < 64 * 1024) {
 			pkt.type = data[i] % (MSG_REPLAY + 1);
-			pkt.len = (data[i+1] | data[i+2] << 8) % (sizeof(pkt.u.msg) + 1);
+			pkt.len = (data[i+1] | (uint32_t)data[i+2] << 8) % ((uint32_t)sizeof(pkt.u.msg) + 1);
 			memset(pkt.u.msg, data[i+3], pkt.len);
 			CHECK(queue_add(&q, (char *)&pkt, packet_size(&pkt)));
 			sent[nsent].type = pkt.type;

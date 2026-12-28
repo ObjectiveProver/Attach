@@ -37,12 +37,17 @@ static bool client_send_packet(Packet *pkt) {
 	return false;
 }
 
+static bool client_send_empty(uint32_t type) {
+	Packet pkt = { .type = type, .len = 0 };
+	return client_send_packet(&pkt);
+}
+
 /* waits until all is sent, but not beyond the time due, see now_ms */
 static void client_drain_queue(int64_t due) {
 	while (server.running && queue_len(&client.out) > 0) {
 		int64_t left = due - now_ms();
 		struct pollfd pfd = { .fd = server.socket, .events = POLLOUT };
-		if (left <= 0 || (poll(&pfd, 1, left) == -1 && errno != EINTR))
+		if (left <= 0 || (poll(&pfd, 1, (int)left) == -1 && errno != EINTR))
 			break;
 		client_flush();
 	}
@@ -140,28 +145,17 @@ static unsigned int client_drain_terminal(void) {
 	char buf[512];
 	size_t len = 0;
 	unsigned int col = 0;
-	struct timespec end, now;
 
 	printf("\033[6n\033[c");
 	fflush(stdout);
-	clock_gettime(CLOCK_MONOTONIC, &end);
-	end.tv_sec += TERMINAL_DRAIN_TIMEOUT_MS / 1000;
-	end.tv_nsec += (TERMINAL_DRAIN_TIMEOUT_MS % 1000) * 1000000L;
-	if (end.tv_nsec >= 1000000000L) {
-		end.tv_sec++;
-		end.tv_nsec -= 1000000000L;
-	}
+	int64_t due = now_ms() + TERMINAL_DRAIN_TIMEOUT_MS;
 
 	for (;;) {
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		long ms = (end.tv_sec - now.tv_sec) * 1000 + (end.tv_nsec - now.tv_nsec) / 1000000;
-		if (ms <= 0)
+		int64_t left = due - now_ms();
+		if (left <= 0)
 			return col;
-		struct timeval tv = { .tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000 };
-		fd_set fds;
-		FD_ZERO(&fds);
-		FD_SET(STDIN_FILENO, &fds);
-		int r = select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv);
+		struct pollfd pfd = { .fd = STDIN_FILENO, .events = POLLIN };
+		int r = poll(&pfd, 1, (int)left);
 		if (r == -1 && errno == EINTR)
 			continue;
 		if (r <= 0)
@@ -171,7 +165,7 @@ static unsigned int client_drain_terminal(void) {
 			continue;
 		if (n <= 0)
 			return col;
-		len += n;
+		len += (size_t)n;
 
 		/* everything but the start of an answer split across reads
 		 * is discarded */
@@ -248,10 +242,10 @@ static void client_setup_terminal(void) {
 	fflush(stdout);
 
 	cur_term = orig_term;
-	cur_term.c_iflag &= ~(IGNBRK|BRKINT|PARMRK|ISTRIP|INLCR|IGNCR|ICRNL|IXON|IXOFF);
-	cur_term.c_oflag &= ~(OPOST);
-	cur_term.c_lflag &= ~(ECHO|ECHONL|ICANON|ISIG|IEXTEN);
-	cur_term.c_cflag &= ~(CSIZE|PARENB);
+	cur_term.c_iflag &= (tcflag_t)~(IGNBRK|BRKINT|PARMRK|ISTRIP|INLCR|IGNCR|ICRNL|IXON|IXOFF);
+	cur_term.c_oflag &= (tcflag_t)~(OPOST);
+	cur_term.c_lflag &= (tcflag_t)~(ECHO|ECHONL|ICANON|ISIG|IEXTEN);
+	cur_term.c_cflag &= (tcflag_t)~(CSIZE|PARENB);
 	cur_term.c_cflag |= CS8;
 	cur_term.c_cc[VLNEXT] = _POSIX_VDISABLE;
 	cur_term.c_cc[VMIN] = 1;
@@ -271,12 +265,12 @@ static size_t client_parse_csi(const char *buf, size_t len, unsigned int params[
 	if (i < len && buf[i] && strchr("<=>?", buf[i]))
 		*prefix = buf[i++];
 	for (; i < len; i++) {
-		unsigned char c = buf[i];
+		char c = buf[i];
 		if (c >= '0' && c <= '9') {
 			if (n == 0)
 				n = 1;
 			if (n <= 3 && sub < 2)
-				params[n-1][sub] = params[n-1][sub] * 10 + (c - '0');
+				params[n-1][sub] = params[n-1][sub] * 10 + (unsigned int)(c - '0');
 		} else if (c == ':') {
 			if (n == 0)
 				n = 1;
@@ -325,7 +319,7 @@ static struct {
  * *split is set to the offset of a sequence at the end of buf which continues
  * in the next read, len if there is none. */
 static ssize_t client_scan_input(const char *buf, size_t len, size_t *split) {
-	unsigned char key = KEY_DETACH;
+	unsigned char key = (unsigned char)KEY_DETACH;
 	unsigned int code = key, mods = 0;
 	if (key < 0x20) {
 		code = key | 0x40;
@@ -355,11 +349,11 @@ static ssize_t client_scan_input(const char *buf, size_t len, size_t *split) {
 					 * (1 press, 2 repeat, 3 release) and optional text */
 					if (final == 'u' && n >= 1 && p[0][0] == code &&
 					    client_modifiers_match(p[1][0], mods) && p[1][1] != 3)
-						return i;
+						return (ssize_t)i;
 					/* xterm modifyOtherKeys */
 					if (final == '~' && n == 3 && p[0][0] == 27 && p[2][0] == code &&
 					    client_modifiers_match(p[1][0], mods))
-						return i;
+						return (ssize_t)i;
 				}
 				i += seqlen - 1;
 				*split = len;
@@ -367,7 +361,7 @@ static ssize_t client_scan_input(const char *buf, size_t len, size_t *split) {
 			}
 		}
 		if (!client_input.in_paste && (unsigned char)buf[i] == key)
-			return i;
+			return (ssize_t)i;
 	}
 	return -1;
 }
@@ -386,7 +380,7 @@ static ssize_t client_find_detach_key(const char *buf, size_t len) {
 	memmove(joined, joined + split, client_input.kept);
 	if (key == -1)
 		return -1;
-	return key > before ? key - before : 0;
+	return (size_t)key > before ? key - (ssize_t)before : 0;
 }
 
 static int client_mainloop(void) {
@@ -399,15 +393,13 @@ static int client_mainloop(void) {
 	client.need_resize = true;
 	memset(&client_vt, 0, sizeof client_vt);
 	modes_init(&client_modes);
-	Packet pkt = { .type = MSG_ATTACH, .len = 0 };
-	client_send_packet(&pkt);
+	client_send_empty(MSG_ATTACH);
 
 	bool stdin_eof = false;
 
 	while (server.running) {
 		if (client_terminated) {
-			Packet pkt = { .type = MSG_DETACH, .len = 0 };
-			client_send_packet(&pkt);
+			client_send_empty(MSG_DETACH);
 			return -1;
 		}
 
@@ -417,13 +409,14 @@ static int client_mainloop(void) {
 			return -1;
 
 		fd_set fds, writefds;
+		int fdmax = 0;
 		FD_ZERO(&fds);
 		FD_ZERO(&writefds);
 		if (!stdin_eof && queue_len(&client.out) <= CLIENT_INPUT_QUEUE_MAX)
-			FD_SET(STDIN_FILENO, &fds);
-		FD_SET(server.socket, &fds);
+			fds_add(STDIN_FILENO, &fds, &fdmax);
+		fds_add(server.socket, &fds, &fdmax);
 		if (queue_len(&client.out) > 0)
-			FD_SET(server.socket, &writefds);
+			fds_add(server.socket, &writefds, &fdmax);
 
 		if (client.need_resize) {
 			struct winsize ws;
@@ -438,16 +431,16 @@ static int client_mainloop(void) {
 			}
 		}
 
-		if (pselect(server.socket+1, &fds, &writefds, NULL, NULL, &emptyset) == -1) {
+		if (pselect(fdmax + 1, &fds, &writefds, NULL, NULL, &emptyset) == -1) {
 			if (errno == EINTR)
 				continue;
 			die("client-mainloop");
 		}
 
-		if (FD_ISSET(server.socket, &writefds))
+		if (fds_has(server.socket, &writefds))
 			client_flush();
 
-		if (FD_ISSET(server.socket, &fds)) {
+		if (fds_has(server.socket, &fds)) {
 			Packet *pkt = client_recv_packet();
 			if (pkt) {
 				switch (pkt->type) {
@@ -464,28 +457,26 @@ static int client_mainloop(void) {
 					client_send_packet(pkt);
 					client_drain_queue(now_ms() + CLIENT_DETACH_TIMEOUT_MS);
 					close(server.socket);
-					return pkt->u.i;
+					return (int)pkt->u.i;
 				}
 			}
 		}
 
-		if (FD_ISSET(STDIN_FILENO, &fds)) {
+		if (fds_has(STDIN_FILENO, &fds)) {
 			Packet pkt = { .type = MSG_CONTENT };
 			ssize_t len = read(STDIN_FILENO, pkt.u.msg, sizeof(pkt.u.msg));
 			if (len == -1 && errno != EAGAIN && errno != EINTR)
 				die("client-stdin");
 			if (len > 0) {
 				debug("client-stdin: %c\n", pkt.u.msg[0]);
-				pkt.len = len;
+				pkt.len = (uint32_t)len;
 				ssize_t detach;
-				if ((detach = client_find_detach_key(pkt.u.msg, len)) != -1) {
+				if ((detach = client_find_detach_key(pkt.u.msg, pkt.len)) != -1) {
 					if (detach > 0) {
-						pkt.len = detach;
+						pkt.len = (uint32_t)detach;
 						client_send_packet(&pkt);
 					}
-					pkt.type = MSG_DETACH;
-					pkt.len = 0;
-					client_send_packet(&pkt);
+					client_send_empty(MSG_DETACH);
 					client_drain_queue(now_ms() + CLIENT_DETACH_TIMEOUT_MS);
 					close(server.socket);
 					return -1;

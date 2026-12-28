@@ -27,12 +27,6 @@
 #define EXIT_DRAIN_MS 100
 #define EXIT_OUTPUT_MAX (128 * 1024)
 
-#define FD_SET_MAX(fd, set, maxfd) do { \
-		FD_SET(fd, set);        \
-		if (fd > maxfd)         \
-			maxfd = fd;     \
-	} while (0)
-
 static Client *client_malloc(int socket) {
 	Client *c = calloc(1, sizeof(Client));
 	if (!c)
@@ -78,9 +72,8 @@ static int server_create_socket(const char *name) {
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd == -1)
 		return -1;
-	socklen_t socklen = offsetof(struct sockaddr_un, sun_path) + strlen(sockaddr.sun_path) + 1;
 	mode_t mask = umask(S_IXUSR|S_IRWXG|S_IRWXO);
-	int r = bind(fd, (struct sockaddr*)&sockaddr, socklen);
+	int r = bind(fd, (struct sockaddr*)&sockaddr, sockaddr_len(&sockaddr));
 	umask(mask);
 
 	if (r == -1) {
@@ -108,7 +101,7 @@ static bool server_read_pty(Packet *pkt) {
 	pkt->type = MSG_CONTENT;
 	ssize_t len = read(server.pty, pkt->u.msg, sizeof(pkt->u.msg));
 	if (len > 0)
-		pkt->len = len;
+		pkt->len = (uint32_t)len;
 	else if (len == 0)
 		server.running = false;
 	else if (len == -1 && errno != EAGAIN && errno != EINTR && errno != EWOULDBLOCK)
@@ -172,7 +165,7 @@ static void server_send_data(Client *c, uint32_t type, const char *buf, size_t l
 	while (len > 0 && !c->disconnected) {
 		size_t n = len < sizeof(pkt.u.msg) ? len : sizeof(pkt.u.msg);
 		memcpy(pkt.u.msg, buf, n);
-		pkt.len = n;
+		pkt.len = (uint32_t)n;
 		server_send_packet(c, &pkt);
 		buf += n;
 		len -= n;
@@ -192,7 +185,7 @@ static void server_send_replay(Client *c) {
 	if (r->max == 0)
 		return;
 
-	len = snprintf(buf, sizeof buf, "\033[H\033[2J");
+	len = (size_t)snprintf(buf, sizeof buf, "\033[H\033[2J");
 	len += modes_restore_sequence(&r->modes, buf + len, sizeof(buf) - len);
 	/* the record starts inside of a string which is longer than it */
 	len += vt_pending(&r->out, false, buf + len, sizeof(buf) - len);
@@ -266,7 +259,7 @@ static Client *server_accept_client(void) {
 	Packet pkt = {
 		.type = MSG_PID,
 		.len = sizeof pkt.u.l,
-		.u.l = getpid(),
+		.u.l = (uint64_t)getpid(),
 	};
 	server_send_packet(c, &pkt);
 
@@ -303,7 +296,7 @@ static void server_send_exit_status(void) {
 			continue;
 		Packet pkt = {
 			.type = MSG_EXIT,
-			.u.i = server.exit_status,
+			.u.i = (uint32_t)server.exit_status,
 			.len = sizeof(pkt.u.i),
 		};
 		server_send_packet(c, &pkt);
@@ -349,12 +342,12 @@ static void server_mainloop(void) {
 
 		FD_ZERO(&readfds);
 		FD_ZERO(&writefds);
-		FD_SET_MAX(server.socket, &readfds, fdmax);
+		fds_add(server.socket, &readfds, &fdmax);
 		for (Client *c = server.clients; c; c = c->next) {
 			if (queue_len(&server.input) <= INPUT_QUEUE_MAX)
-				FD_SET_MAX(c->socket, &readfds, fdmax);
+				fds_add(c->socket, &readfds, &fdmax);
 			if (queue_len(&c->out) > 0)
-				FD_SET_MAX(c->socket, &writefds, fdmax);
+				fds_add(c->socket, &writefds, &fdmax);
 			if (queue_len(&c->out) > CLIENT_QUEUE_MAX) {
 				int64_t due = c->progress + CLIENT_STALL_TIMEOUT_MS;
 				congested = true;
@@ -369,9 +362,9 @@ static void server_mainloop(void) {
 		 * replay it would get that output anyway, without (see
 		 * REPLAY_BUFFER_SIZE) it would be lost. */
 		if (server.running && server.read_pty && !congested)
-			FD_SET_MAX(server.pty, &readfds, fdmax);
+			fds_add(server.pty, &readfds, &fdmax);
 		if (queue_len(&server.input) > 0)
-			FD_SET_MAX(server.pty, &writefds, fdmax);
+			fds_add(server.pty, &writefds, &fdmax);
 		bool ending = server.running && server.read_pty && !congested && server.exit_due;
 		if (ending)
 			wait = wait_until(wait, server.exit_due);
@@ -388,12 +381,12 @@ static void server_mainloop(void) {
 		bool pty_data = false;
 		Packet pty_packet;
 
-		if (FD_ISSET(server.socket, &readfds))
+		if (fds_has(server.socket, &readfds))
 			server_accept_client();
 
-		if (FD_ISSET(server.pty, &writefds))
+		if (fds_has(server.pty, &writefds))
 			server_flush_input();
-		if (FD_ISSET(server.pty, &readfds))
+		if (fds_has(server.pty, &readfds))
 			pty_data = server_read_pty(&pty_packet);
 		if (pty_data)
 			replay_write(&server.replay, pty_packet.u.msg, pty_packet.len);
@@ -406,9 +399,9 @@ static void server_mainloop(void) {
 
 		for (Client **prev_next = &server.clients, *c = server.clients; c;) {
 			Packet *pkt = NULL;
-			if (!c->disconnected && FD_ISSET(c->socket, &writefds))
+			if (!c->disconnected && fds_has(c->socket, &writefds))
 				server_flush_client(c);
-			if (!c->disconnected && FD_ISSET(c->socket, &readfds))
+			if (!c->disconnected && fds_has(c->socket, &readfds))
 				pkt = server_recv_packet(c);
 			if (pkt) {
 				switch (pkt->type) {
@@ -443,11 +436,11 @@ static void server_mainloop(void) {
 				client_free(c);
 				*prev_next = c = t;
 				if (primary && server_primary_client()) {
-					Packet pkt = {
+					Packet resize = {
 						.type = MSG_RESIZE,
 						.len = 0,
 					};
-					server_send_packet(server_primary_client(), &pkt);
+					server_send_packet(server_primary_client(), &resize);
 				}
 				if (attached)
 					server_mark_socket();
