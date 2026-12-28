@@ -161,7 +161,7 @@ sessions on several machines:
 
  → my-server:work
  ──────────────────────────────────────────────────────────────────
- Enter Attach or create session · Tab Edit · Ctrl+R Refresh · Esc Skip
+ Enter Attach or create session · Tab Autocomplete · Ctrl+R Refresh · Esc Skip
 ```
 
 Sessions are listed under their host, most recently used first, with

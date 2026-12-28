@@ -651,7 +651,7 @@ func (m model) View() []string {
 func keyHelp() string {
 	keys := [][2]string{
 		{"Enter", "Attach or create session"},
-		{"Tab", "Edit"},
+		{"Tab", "Autocomplete"},
 		{"Ctrl+R", "Refresh"},
 		{"Esc", "Skip"},
 	}
