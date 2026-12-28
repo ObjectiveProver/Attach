@@ -5,8 +5,7 @@ static void client_sigwinch_handler(int sig) {
 static volatile sig_atomic_t client_terminated;
 
 /* Leaves as the detach key does, to not leave the terminal in raw mode. The
- * terminal may be gone and accept no output though, or the signal arrive just
- * before the client waits for something else: the alarm ends it then. */
+ * terminal may be gone and accept no output though: the alarm ends it then. */
 static void client_sigterm_handler(int sig) {
 	client_terminated = true;
 	alarm(3);
@@ -31,8 +30,10 @@ static bool client_flush(void) {
 /* sends pkt, or queues what the server does not accept yet */
 static bool client_send_packet(Packet *pkt) {
 	print_packet("client-send:", pkt);
-	if (queue_add(&client.out, (char *)pkt, packet_size(pkt)))
-		return client_flush();
+	size_t len = packet_size(pkt);
+	if (queue_write(&client.out, server.socket, (char *)pkt, len) == (ssize_t)len)
+		return true;
+	debug("client-send: FAILED\n");
 	server.running = false;
 	return false;
 }
@@ -51,6 +52,13 @@ static void client_drain_queue(int64_t due) {
 			break;
 		client_flush();
 	}
+}
+
+/* all that was typed before still reaches the server, if it takes it */
+static void client_detach(void) {
+	client_send_empty(MSG_DETACH);
+	client_drain_queue(now_ms() + CLIENT_DETACH_TIMEOUT_MS);
+	close(server.socket);
 }
 
 /* Returns the next packet, valid until the next call, or NULL if it is not
@@ -131,6 +139,16 @@ static TermModes client_modes;
 static size_t client_parse_csi(const char *buf, size_t len, unsigned int params[3][2],
                                int *nparams, char *prefix, char *final);
 
+/* Not with printf and the like, which lose what they were writing when a
+ * signal arrives. */
+static void client_print(const char *s) {
+	write_all(STDOUT_FILENO, s, strlen(s));
+}
+
+static void client_set_terminal(int action, const struct termios *term) {
+	while (tcsetattr(STDIN_FILENO, action, term) == -1 && errno == EINTR);
+}
+
 /* Essential, as without it the shell gets the answers and reports below as
  * if they were typed.
  *
@@ -146,8 +164,7 @@ static unsigned int client_drain_terminal(void) {
 	size_t len = 0;
 	unsigned int col = 0;
 
-	printf("\033[6n\033[c");
-	fflush(stdout);
+	client_print("\033[6n\033[c");
 	int64_t due = now_ms() + TERMINAL_DRAIN_TIMEOUT_MS;
 
 	for (;;) {
@@ -202,16 +219,15 @@ static void client_restore_terminal(void) {
 	if (!has_term || !terminal_setup)
 		return;
 	terminal_setup = false;
-	printf("%s%s", client_modes.alt_screen ? TERMINAL_RESET_ALT_SCREEN : "", TERMINAL_RESET);
+	client_print(client_modes.alt_screen ? TERMINAL_RESET_ALT_SCREEN TERMINAL_RESET : TERMINAL_RESET);
 	unsigned int col = isatty(STDOUT_FILENO) ? client_drain_terminal() : 0;
-	tcsetattr(STDIN_FILENO, TCSAFLUSH, &orig_term);
+	client_set_terminal(TCSAFLUSH, &orig_term);
 	/* the shell continues on a line of its own, without what an
 	 * application may have left below the cursor */
 	if (col != 1)
-		printf("\r\n");
+		client_print("\r\n");
 	if (col)
-		printf("\033[J");
-	fflush(stdout);
+		client_print("\033[J");
 }
 
 /* A bug in the client (see CFLAGS_STATIC in the Makefile) does not leave the
@@ -238,8 +254,7 @@ static void client_setup_terminal(void) {
 		registered = true;
 	}
 	terminal_setup = true;
-	fputs(TERMINAL_SETUP, stdout);
-	fflush(stdout);
+	client_print(TERMINAL_SETUP);
 
 	cur_term = orig_term;
 	cur_term.c_iflag &= (tcflag_t)~(IGNBRK|BRKINT|PARMRK|ISTRIP|INLCR|IGNCR|ICRNL|IXON|IXOFF);
@@ -250,7 +265,7 @@ static void client_setup_terminal(void) {
 	cur_term.c_cc[VLNEXT] = _POSIX_VDISABLE;
 	cur_term.c_cc[VMIN] = 1;
 	cur_term.c_cc[VTIME] = 0;
-	tcsetattr(STDIN_FILENO, TCSANOW, &cur_term);
+	client_set_terminal(TCSANOW, &cur_term);
 }
 
 /* Parses the CSI sequence at buf, which starts with ESC [. Returns its length,
@@ -384,11 +399,16 @@ static ssize_t client_find_detach_key(const char *buf, size_t len) {
 }
 
 static int client_mainloop(void) {
-	sigset_t emptyset, blockset;
+	/* Neither signal is missed between looking at what its handler changes and
+	 * waiting for it. SIGTERM is only blocked for that, as writing to the
+	 * terminal may take forever. */
+	sigset_t emptyset, winch, term;
 	sigemptyset(&emptyset);
-	sigemptyset(&blockset);
-	sigaddset(&blockset, SIGWINCH);
-	sigprocmask(SIG_BLOCK, &blockset, NULL);
+	sigemptyset(&winch);
+	sigaddset(&winch, SIGWINCH);
+	sigemptyset(&term);
+	sigaddset(&term, SIGTERM);
+	sigprocmask(SIG_BLOCK, &winch, NULL);
 
 	client.need_resize = true;
 	memset(&client_vt, 0, sizeof client_vt);
@@ -398,15 +418,17 @@ static int client_mainloop(void) {
 	bool stdin_eof = false;
 
 	while (server.running) {
-		if (client_terminated) {
-			client_send_empty(MSG_DETACH);
-			return -1;
-		}
-
 		/* all input was sent and there is no more: detach, but leave
 		 * the session running */
 		if (stdin_eof && queue_len(&client.out) == 0)
 			return -1;
+
+		sigprocmask(SIG_BLOCK, &term, NULL);
+		if (client_terminated) {
+			sigprocmask(SIG_UNBLOCK, &term, NULL);
+			client_detach();
+			return -1;
+		}
 
 		fd_set fds, writefds;
 		int fdmax = 0;
@@ -431,10 +453,15 @@ static int client_mainloop(void) {
 			}
 		}
 
-		if (pselect(fdmax + 1, &fds, &writefds, NULL, NULL, &emptyset) == -1) {
-			if (errno == EINTR)
-				continue;
-			die("client-mainloop");
+		int r = pselect(fdmax + 1, &fds, &writefds, NULL, NULL, &emptyset);
+		int error = errno;
+		sigprocmask(SIG_UNBLOCK, &term, NULL);
+		if (r == -1) {
+			if (is_shortage(error))
+				shortage_pause();
+			else if (error != EINTR)
+				die("client-mainloop");
+			continue;
 		}
 
 		if (fds_has(server.socket, &writefds))
@@ -446,7 +473,10 @@ static int client_mainloop(void) {
 				switch (pkt->type) {
 				case MSG_CONTENT:
 				case MSG_REPLAY:
-					write_all(STDOUT_FILENO, pkt->u.msg, pkt->len);
+					if (write_all(STDOUT_FILENO, pkt->u.msg, pkt->len) == -1) {
+						client_detach();
+						return -EPIPE;
+					}
 					vt_feed(&client_vt, pkt->u.msg, pkt->len, &(VtSink){
 						.text = modes_text, .seq = modes_seq, .data = &client_modes });
 					break;
@@ -476,9 +506,7 @@ static int client_mainloop(void) {
 						pkt.len = (uint32_t)detach;
 						client_send_packet(&pkt);
 					}
-					client_send_empty(MSG_DETACH);
-					client_drain_queue(now_ms() + CLIENT_DETACH_TIMEOUT_MS);
-					close(server.socket);
+					client_detach();
 					return -1;
 				} else {
 					client_send_packet(&pkt);

@@ -5,9 +5,6 @@ here when done.
 
 ## Robustness
 
-- [ ] **Test failure paths:** running out of memory, writes that fail or are cut short, signals at bad moments.
-      Fuzzing covers the parsers but none of this. Known case: without memory the server drops input silently
-      (`server_write_pty` in `server.c`).
 - [ ] **Time limit for the session list.** `attach` waits for every server to answer, so a stuck one hangs the
       list for all (`session_exists` in `attach.c`). The causes found are fixed, but servers started before
       that keep running the old code until their session ends.

@@ -126,6 +126,7 @@ struct Client {
 	bool skip_output; /* pty output of this iteration was part of the replay */
 	bool need_redraw; /* attached recently, force the application to redraw */
 	bool exit_sent;
+	size_t held; /* bytes at the end of in.pkt not passed on, see server_write_pty */
 	Client *next;
 };
 
@@ -160,6 +161,10 @@ static struct sockaddr_un sockaddr = {
 	.sun_family = AF_UNIX,
 };
 
+/* The folder of the sessions, once found. It is not looked for again: a client
+ * which found another one after it had created a session would not find that. */
+static char session_dir[sizeof sockaddr.sun_path];
+
 static bool set_socket_name(struct sockaddr_un *addr, const char *name);
 static void die(const char *s);
 __attribute__((format(printf, 1, 2)))
@@ -175,6 +180,17 @@ static size_t packet_size(Packet *pkt) {
 	return packet_header_size() + pkt->len;
 }
 
+/* Whether a call failed as the system has no memory or file descriptors left at
+ * the moment. That must not end a session: the call is made again, after a
+ * pause as it may take a while. */
+static bool is_shortage(int error) {
+	return error == ENOMEM || error == ENOBUFS || error == EMFILE || error == ENFILE;
+}
+
+static void shortage_pause(void) {
+	poll(NULL, 0, 10);
+}
+
 static ssize_t write_all(int fd, const char *buf, size_t len) {
 	debug("write_all(%zu)\n", len);
 	size_t done = 0;
@@ -187,6 +203,10 @@ static ssize_t write_all(int fd, const char *buf, size_t len) {
 			}
 			if (errno == EINTR)
 				continue;
+			if (is_shortage(errno)) {
+				shortage_pause();
+				continue;
+			}
 			return -1;
 		}
 		if (res == 0)
@@ -268,21 +288,49 @@ static bool queue_add(Queue *q, const char *buf, size_t len) {
 	return true;
 }
 
-/* Writes as much as the (non-blocking) fd accepts now. Returns false if
- * writing failed. */
-static bool queue_flush(Queue *q, int fd) {
-	while (queue_len(q) > 0) {
-		ssize_t res = write(fd, q->buf + q->start, queue_len(q));
+/* Writes as much as the (non-blocking) fd accepts now. Returns how much that
+ * was, -1 if writing failed. */
+static ssize_t write_some(int fd, const char *buf, size_t len) {
+	size_t done = 0;
+	while (done < len) {
+		ssize_t res = write(fd, buf + done, len - done);
 		if (res == -1 && errno == EINTR)
 			continue;
 		if (res == -1 && (errno == EAGAIN || errno == EWOULDBLOCK))
-			return true;
+			break;
+		if (res == -1 && is_shortage(errno)) {
+			shortage_pause();
+			break;
+		}
 		if (res <= 0)
-			return false;
-		q->start += (size_t)res;
+			return -1;
+		done += (size_t)res;
 	}
-	queue_clear(q);
+	return (ssize_t)done;
+}
+
+/* writes as much as fd accepts now, returns false if writing failed */
+static bool queue_flush(Queue *q, int fd) {
+	if (queue_len(q) == 0)
+		return true;
+	ssize_t n = write_some(fd, q->buf + q->start, queue_len(q));
+	if (n == -1)
+		return false;
+	q->start += (size_t)n;
+	if (queue_len(q) == 0)
+		queue_clear(q);
 	return true;
+}
+
+/* Writes buf after what is already queued, and queues what fd does not accept
+ * now: memory is only needed for that. Returns how much of buf was taken, less
+ * than all if there is no memory, -1 if writing failed. */
+static ssize_t queue_write(Queue *q, int fd, const char *buf, size_t len) {
+	ssize_t n = 0;
+	if (!queue_flush(q, fd) || (queue_len(q) == 0 && (n = write_some(fd, buf, len)) == -1))
+		return -1;
+	size_t done = (size_t)n;
+	return done < len && queue_add(q, buf + done, len - done) ? (ssize_t)len : n;
 }
 
 /* milliseconds of a clock which only moves forward */
@@ -376,14 +424,26 @@ static pid_t session_exists(const char *name) {
 }
 
 static bool create_socket_dir(struct sockaddr_un *addr) {
+	if (session_dir[0]) {
+		memcpy(addr->sun_path, session_dir, sizeof session_dir);
+		return true;
+	}
+
 	addr->sun_path[0] = '\0';
+	const size_t maxlen = sizeof(addr->sun_path);
+	uid_t uid = getuid();
+	/* A user without a name is fine, but one whose name can not be looked up
+	 * now has sessions in a folder of that name. */
+	struct passwd entry, *pw = NULL;
+	char strings[4096];
+	int error = getpwuid_r(uid, &entry, strings, sizeof strings, &pw);
+	if (error) {
+		errno = error;
+		return false;
+	}
 	int socketfd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (socketfd == -1)
 		return false;
-
-	const size_t maxlen = sizeof(addr->sun_path);
-	uid_t uid = getuid();
-	struct passwd *pw = getpwuid(uid);
 
 	for (unsigned int i = 0; i < countof(socket_dirs); i++) {
 		struct stat sb;
@@ -442,6 +502,7 @@ static bool create_socket_dir(struct sockaddr_un *addr) {
 		unlink(addr->sun_path);
 		close(socketfd);
 		addr->sun_path[dirlen] = '\0';
+		memcpy(session_dir, addr->sun_path, sizeof session_dir);
 		return true;
 	}
 
@@ -468,10 +529,7 @@ static bool set_socket_name(struct sockaddr_un *addr, const char *name) {
 	strncat(addr->sun_path, name, maxlen - strlen(addr->sun_path) - 1);
 	strncat(addr->sun_path, server.host, maxlen - strlen(addr->sun_path) - 1);
 
-	setenv("ATTACH_SESSION", name, 1);
-	setenv("ATTACH_SOCKET", addr->sun_path, 1);
-
-	return true;
+	return setenv("ATTACH_SESSION", name, 1) == 0 && setenv("ATTACH_SOCKET", addr->sun_path, 1) == 0;
 }
 
 static bool create_session(const char *name, char * const argv[]) {
@@ -539,6 +597,7 @@ static bool create_session(const char *name, char * const argv[]) {
 				_exit(EXIT_FAILURE);
 				break;
 			default: /* parent = server process */
+				atexit(server_atexit_handler);
 				sa.sa_handler = server_sigterm_handler;
 				sigaction(SIGTERM, &sa, NULL);
 				sigaction(SIGINT, &sa, NULL);
@@ -581,10 +640,12 @@ static bool create_session(const char *name, char * const argv[]) {
 			break;
 		}
 		break;
-	case -1: /* fork failed */
-		close(client_pipe[0]);
-		close(client_pipe[1]);
+	case -1: { /* fork failed */
+		int error = errno;
+		unlink(sockaddr.sun_path);
+		errno = error;
 		return false;
+	}
 	default: /* parent = client process */
 		close(client_pipe[1]);
 		while (waitpid(pid, NULL, 0) == -1 && errno == EINTR);
@@ -635,6 +696,9 @@ static bool attach_session(const char *name) {
 	} else if (status == -EIO) {
 		info("connection to the session lost");
 		exit(EXIT_FAILURE);
+	} else if (status == -EPIPE) {
+		info("detached, the terminal takes no output");
+		exit(EXIT_FAILURE);
 	} else {
 		exit(status);
 	}
@@ -649,10 +713,9 @@ static bool attach_session(const char *name) {
 static bool session_is_own(const char *name) {
 	const char *env = getenv("ATTACH_SOCKET");
 	/* a copy, set_socket_name changes the variable */
-	char *own = env ? strdup(env) : NULL;
-	bool same = own && set_socket_name(&sockaddr, name) && !strcmp(own, sockaddr.sun_path);
-	free(own);
-	return same;
+	char own[sizeof sockaddr.sun_path];
+	return env && xsnprintf(own, sizeof own, "%s", env) &&
+	       set_socket_name(&sockaddr, name) && !strcmp(own, sockaddr.sun_path);
 }
 
 /* Length of the session name in the name of a socket, which ends in the host

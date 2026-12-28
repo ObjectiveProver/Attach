@@ -117,11 +117,19 @@ static void server_flush_input(void) {
 	server.running = false;
 }
 
-static void server_write_pty(Packet *pkt) {
+/* Passes on the last c->held bytes of the client's packet. Without memory to
+ * queue what the application does not take, that stays where it is, and the
+ * client is not read until it is gone: no input is lost. */
+static void server_write_pty(Client *c) {
+	Packet *pkt = &c->in.pkt;
 	print_packet("server-write-pty:", pkt);
-	/* without memory the input is lost, but not the session */
-	if (server.running && queue_add(&server.input, pkt->u.msg, pkt->len))
-		server_flush_input();
+	ssize_t n = queue_write(&server.input, server.pty, pkt->u.msg + pkt->len - c->held, c->held);
+	if (n == -1) {
+		debug("server-write-pty: FAILED\n");
+		server.running = false;
+	} else {
+		c->held -= (size_t)n;
+	}
 }
 
 /* the next packet, valid until the next call, NULL if there is none */
@@ -150,14 +158,17 @@ static void server_flush_client(Client *c) {
 	}
 }
 
+/* A client without a part of the output would show a wrong screen: without
+ * memory to queue it, it is disconnected and can attach again. */
 static void server_send_packet(Client *c, Packet *pkt) {
 	print_packet("server-send:", pkt);
-	if (queue_len(&c->out) == 0)
-		c->progress = now_ms();
-	if (queue_add(&c->out, (char *)pkt, packet_size(pkt)))
-		server_flush_client(c);
-	else
+	size_t before = queue_len(&c->out), len = packet_size(pkt);
+	if (queue_write(&c->out, c->socket, (char *)pkt, len) != (ssize_t)len) {
+		debug("server-send: FAILED\n");
 		c->disconnected = true;
+	} else if (before == 0 || queue_len(&c->out) < before + len) {
+		c->progress = now_ms();
+	}
 }
 
 static void server_send_data(Client *c, uint32_t type, const char *buf, size_t len) {
@@ -246,7 +257,10 @@ static void server_sigterm_handler(int sig) {
 
 static Client *server_accept_client(void) {
 	int newfd = accept(server.socket, NULL, NULL);
-	if (newfd == -1 || set_non_blocking(newfd) == -1)
+	if (newfd == -1 && is_shortage(errno))
+		shortage_pause(); /* the client goes on waiting */
+	/* select can't wait for more */
+	if (newfd == -1 || newfd >= FD_SETSIZE || set_non_blocking(newfd) == -1)
 		goto error;
 	Client *c = client_malloc(newfd);
 	if (!c)
@@ -274,6 +288,7 @@ error:
  * this only runs while it waits, see server_mainloop, so it may do more than
  * a signal handler usually can. */
 static void server_sigusr1_handler(int sig) {
+	session_dir[0] = '\0'; /* may have been deleted as well */
 	int socket = server_create_socket(server.session_name);
 	if (socket != -1) {
 		if (server.socket)
@@ -313,7 +328,6 @@ static int64_t wait_until(int64_t wait, int64_t due) {
 }
 
 static void server_mainloop(void) {
-	atexit(server_atexit_handler);
 	bool exit_packet_delivered = false;
 
 	/* signals are only handled while waiting in pselect: none is missed
@@ -344,7 +358,11 @@ static void server_mainloop(void) {
 		FD_ZERO(&writefds);
 		fds_add(server.socket, &readfds, &fdmax);
 		for (Client *c = server.clients; c; c = c->next) {
-			if (queue_len(&server.input) <= INPUT_QUEUE_MAX)
+			if (!server.running)
+				c->held = 0;
+			if (c->held > 0)
+				fds_add(server.pty, &writefds, &fdmax);
+			else if (queue_len(&server.input) <= INPUT_QUEUE_MAX)
 				fds_add(c->socket, &readfds, &fdmax);
 			if (queue_len(&c->out) > 0)
 				fds_add(c->socket, &writefds, &fdmax);
@@ -375,6 +393,10 @@ static void server_mainloop(void) {
 		if (pselect(fdmax+1, &readfds, &writefds, NULL, wait == -1 ? NULL : &ts, &unblocked) == -1) {
 			if (errno == EINTR)
 				continue;
+			if (is_shortage(errno)) {
+				shortage_pause();
+				continue;
+			}
 			die("server-mainloop");
 		}
 
@@ -399,6 +421,8 @@ static void server_mainloop(void) {
 
 		for (Client **prev_next = &server.clients, *c = server.clients; c;) {
 			Packet *pkt = NULL;
+			if (c->held > 0 && fds_has(server.pty, &writefds))
+				server_write_pty(c);
 			if (!c->disconnected && fds_has(c->socket, &writefds))
 				server_flush_client(c);
 			if (!c->disconnected && fds_has(c->socket, &readfds))
@@ -406,7 +430,8 @@ static void server_mainloop(void) {
 			if (pkt) {
 				switch (pkt->type) {
 				case MSG_CONTENT:
-					server_write_pty(pkt);
+					c->held = pkt->len;
+					server_write_pty(c);
 					break;
 				case MSG_ATTACH:
 					c->need_redraw = true;

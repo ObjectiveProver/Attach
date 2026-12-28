@@ -99,8 +99,10 @@ debug: *.c
 
 # needs a terminal whose input stays open (see testsuite.sh), sessions are
 # kept apart from the real ones; the picker's tests need Go
-test: ${BIN} test-picker test-corpus
-	@dir=$$(mktemp -d) && ATTACH_SOCKET_DIR=$$dir ./testsuite.sh ./${BIN}; \
+# Both runs of the suite have a HOME of their own as well: attach goes to the
+# folder there if it can't use the other, and never to that with real sessions.
+test: ${BIN} test-picker test-corpus test-faults
+	@dir=$$(mktemp -d) && HOME=$$dir ATTACH_SOCKET_DIR=$$dir ./testsuite.sh ./${BIN}; \
 		status=$$?; rm -rf "$$dir"; exit $$status
 
 test-picker:
@@ -143,7 +145,7 @@ fuzz: $(addprefix fuzz/out/,${FUZZ_TARGETS})
 # terminal whose input stays open.
 check: check-warnings check-analyzers check-sanitizers
 
-CHECK_SRC = ${SRC} fuzz/fuzz.c
+CHECK_SRC = ${SRC} fuzz/fuzz.c fuzz/faults.c
 
 check-warnings:
 	@for f in ${CHECK_SRC}; do for n in -DNDEBUG -UNDEBUG; do \
@@ -162,7 +164,7 @@ check-analyzers:
 # The name of the program decides that of the folder of its sessions. A server
 # has no terminal to report to, so reports go to files; those of earlier runs
 # are older than the file start.
-SANITIZED = fuzz/out/sanitized
+SANITIZED = fuzz/out/san
 
 ${SANITIZED}/bin/attach: *.c
 	@mkdir -p $(@D)
@@ -171,7 +173,7 @@ ${SANITIZED}/bin/attach: *.c
 check-sanitizers: ${SANITIZED}/bin/attach
 	@touch ${SANITIZED}/start
 	@log=log_path=$(CURDIR)/${SANITIZED}/report; \
-		ATTACH_SOCKET_DIR=$(CURDIR)/${SANITIZED} ASAN_OPTIONS=$$log UBSAN_OPTIONS=$$log \
+		HOME=$(CURDIR)/${SANITIZED} ATTACH_SOCKET_DIR=$(CURDIR)/${SANITIZED} ASAN_OPTIONS=$$log UBSAN_OPTIONS=$$log \
 			./testsuite.sh ${SANITIZED}/bin/attach
 	@reports=$$(find ${SANITIZED} -name 'report.*' -newer ${SANITIZED}/start); \
 		test -z "$$reports" || { cat $$reports; exit 1; }
@@ -186,6 +188,12 @@ test-corpus: fuzz/fuzz.c *.c
 	@mkdir -p fuzz/out
 	@${CC} ${CFLAGS_STD} ${CFLAGS_FUZZ} fuzz/fuzz.c -o fuzz/out/corpus -lutil
 	@fuzz/out/corpus fuzz/corpus
+
+# sessions in which calls fail and signals arrive at bad moments
+test-faults: fuzz/faults.c *.c
+	@mkdir -p fuzz/out
+	@${CC} ${CFLAGS_STD} ${CFLAGS_FUZZ} fuzz/faults.c -o fuzz/out/faults -lutil
+	@fuzz/out/faults
 
 clean:
 	@echo cleaning
@@ -271,4 +279,4 @@ uninstall:
 	@echo removing zsh completion file from ${DESTDIR}${SHAREDIR}/zsh/site-functions
 	@rm -f ${DESTDIR}${SHAREDIR}/zsh/site-functions/_attach
 
-.PHONY: all static build picker clean debug test test-picker test-corpus check check-warnings check-analyzers check-sanitizers fuzz fuzz-corpus dist checkdest install installdirs uninstall
+.PHONY: all static build picker clean debug test test-picker test-corpus test-faults check check-warnings check-analyzers check-sanitizers fuzz fuzz-corpus dist checkdest install installdirs uninstall

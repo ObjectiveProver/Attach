@@ -589,6 +589,12 @@ static void replay_discard(Replay *r, size_t n) {
 
 static void replay_record(void *data, const char *buf, size_t len) {
 	Replay *r = data;
+	/* no memory for the record: the output counts as discarded from it, so
+	 * that at least the modes it sets are known */
+	if (!r->buf) {
+		replay_scan_discarded(r, buf, len);
+		return;
+	}
 	while (len > 0) {
 		size_t n = len < r->max / 4 ? len : r->max / 4;
 		if (r->end + n > 2 * r->max) {
@@ -625,10 +631,8 @@ static void replay_record_seq(void *data, const char *seq, size_t len) {
 static void replay_write(Replay *r, const char *buf, size_t len) {
 	if (r->max == 0)
 		return;
-	if (!r->buf && !(r->buf = malloc(2 * r->max))) {
-		r->max = 0;
-		return;
-	}
+	if (!r->buf)
+		r->buf = malloc(2 * r->max);
 	VtSink sink = { replay_record_text, replay_record_seq, r };
 	vt_feed(&r->in, buf, len, &sink);
 }

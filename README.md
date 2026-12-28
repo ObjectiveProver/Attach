@@ -347,9 +347,11 @@ For development:
   folder. Run under `script` with its input from `/dev/null`, the attached
   awk test fails with a `^@`: see the note at the top of `testsuite.sh`.
   It runs the picker's Go tests first (`make test-picker` runs only
-  those), and the inputs kept from fuzzing (`make test-corpus`). On Linux
-  the picker's tests also run it in a terminal of its own, with scripts in
-  place of `ssh` and the shell.
+  those), the inputs kept from fuzzing (`make test-corpus`), and sessions
+  in which memory runs out, calls fail or do only a part, and signals arrive
+  at bad moments (`make test-faults`, needs Linux). On Linux the picker's
+  tests also run it in a terminal of its own, with scripts in place of `ssh`
+  and the shell.
 - `make check` looks for mistakes in the C code: the warnings of GCC and
   clang (the sources have none), the analyzers of both, and the test suite on
   a build that stops at memory errors and undefined behaviour. It needs both
