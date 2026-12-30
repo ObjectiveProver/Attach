@@ -357,7 +357,7 @@ func TestSessionLeavesModes(t *testing.T) {
 printf '\033[?1000h\033[?1006h\033[?1004h\033[?1h\033[>5u\033[?1049h\033[>1u\033]2;mine\007'
 exit 255`)
 	c.typed("\r")
-	c.shows("no connection to vm:main · Ctrl+L Reconnect")
+	c.shows("no connection to vm:main · Ctrl+l Reconnect")
 	s := c.screen()
 	for _, mode := range []string{"1000", "1006", "1004", "1"} {
 		if s.modes[mode] {
@@ -395,7 +395,7 @@ func TestTypedForSession(t *testing.T) {
 	t.Run("not read", func(t *testing.T) {
 		c := run80x24(t, `echo connecting; sleep 0.3; exit 255`)
 		c.typed("\r\rrm -r\rbox:x\r")
-		c.shows("no connection to vm:main · Ctrl+L Reconnect")
+		c.shows("no connection to vm:main · Ctrl+l Reconnect")
 		c.shows("日本語")
 		time.Sleep(100 * time.Millisecond)
 		if n := strings.Count(c.opened(), "\n"); n != 1 {
@@ -405,7 +405,7 @@ func TestTypedForSession(t *testing.T) {
 	})
 }
 
-// Ctrl+L goes back to a session whose connection was lost, as often as it
+// Ctrl+l goes back to a session whose connection was lost, as often as it
 // takes, and to one that was detached from.
 func TestReconnect(t *testing.T) {
 	c := run80x24(t, `n=$(grep -c . "$HOME/opened"); echo "in session, time $n"
@@ -415,14 +415,14 @@ test "$n" != 1 || exit 255`)
 	c.typed("vm:work\r")
 	c.shows("in session, time 1")
 	c.typed("\n")
-	c.shows("no connection to vm:work · Ctrl+L Reconnect")
+	c.shows("no connection to vm:work · Ctrl+l Reconnect")
 	c.typed("\x0c") // still no network
 	c.until("the second try", func() bool { return strings.Count(c.opened(), "\n") == 2 })
-	c.shows("no connection to vm:work · Ctrl+L Reconnect")
+	c.shows("no connection to vm:work · Ctrl+l Reconnect")
 	c.typed("\x0c")
 	c.shows("in session, time 3")
 	c.typed("\n")
-	c.shows("→ vm:main · Ctrl+L Reconnect to vm:work")
+	c.shows("→ vm:main · Ctrl+l Reconnect to vm:work")
 	c.typed("\x0c")
 	c.shows("in session, time 4")
 	c.typed("\n")

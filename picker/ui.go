@@ -115,7 +115,7 @@ type model struct {
 	status   string // last error, cleared by the next key
 
 	opening *target // session to open now, until it returns
-	last    *target // the one opened before, which Ctrl+L goes back to
+	last    *target // the one opened before, which Ctrl+l goes back to
 	lost    bool    // ssh to it failed, now or while it ran; until the next key
 	quit    bool    // leave for the shell
 }
@@ -457,7 +457,7 @@ func (m *model) reopen() {
 	m.openTarget(*m.last)
 }
 
-// offersLast tells whether the hint names Ctrl+L. After detaching it waits for
+// offersLast tells whether the hint names Ctrl+l. After detaching it waits for
 // the host's answer, as a session that has ended returns in the same way.
 func (m model) offersLast() bool {
 	if m.last == nil {
@@ -690,7 +690,7 @@ func (m model) View() []string {
 	return append(lines, "", truncate(m.hint(), w), rule, truncate(keyHelp(), w))
 }
 
-// keyHelp is the line of keys at the bottom (Ctrl+O and Ctrl+L are only in the
+// keyHelp is the line of keys at the bottom (Ctrl+O and Ctrl+l are only in the
 // hint, when they make a difference, as all wouldn't fit in 80 columns): keys
 // bold, what they do dimmed. Bold and faint cancel out in many terminals, so the keys
 // aren't dimmed.
@@ -709,7 +709,7 @@ func keyHelp() string {
 }
 
 // hint says what Enter does, or what went wrong, and while nothing is typed
-// that Ctrl+L goes back to the last session.
+// that Ctrl+l goes back to the last session.
 func (m model) hint() string {
 	s := m.enterHint()
 	if m.query() != "" || !m.offersLast() {
@@ -728,7 +728,7 @@ func (m model) hint() string {
 	} else {
 		s += stDim.render(" · ")
 	}
-	return s + stKey.render("Ctrl+L") + stDim.render(does)
+	return s + stKey.render("Ctrl+l") + stDim.render(does)
 }
 
 // enterHint says what Enter does, or why it can't.

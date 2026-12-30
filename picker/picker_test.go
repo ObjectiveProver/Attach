@@ -390,7 +390,7 @@ func TestOpenAsTyped(t *testing.T) {
 	}
 }
 
-// Ctrl+L opens the last session again, and the hint offers it when it differs
+// Ctrl+l opens the last session again, and the hint offers it when it differs
 // from what Enter does and the session is known to be there.
 func TestReopen(t *testing.T) {
 	lost := exec.Command("sh", "-c", "exit 255").Run()
@@ -412,18 +412,18 @@ func TestReopen(t *testing.T) {
 		name  string
 		m     model
 		hint  string // its end
-		opens string // by Ctrl+L, or "!" plus the hint then
+		opens string // by Ctrl+l, or "!" plus the hint then
 	}{
 		{"none opened yet", testModel(""), " → vm:main", ""},
-		{"lost", back(work, lost, nil), " no connection to vm:work · Ctrl+L Reconnect", "vm:work"},
-		{"lost, listed", back(work, lost, []string{"work"}), " no connection to vm:work · Ctrl+L Reconnect", "vm:work"},
+		{"lost", back(work, lost, nil), " no connection to vm:work · Ctrl+l Reconnect", "vm:work"},
+		{"lost, listed", back(work, lost, []string{"work"}), " no connection to vm:work · Ctrl+l Reconnect", "vm:work"},
 		{"lost, gone since", back(work, lost, []string{}), " → vm:main (new session)", "!vm:work has ended"},
 		{"returned", back(work, nil, nil), " asking hosts", "vm:work"},
-		{"detached", back(work, nil, []string{"main", "work"}), " → vm:main · Ctrl+L Reconnect to vm:work", "vm:work"},
+		{"detached", back(work, nil, []string{"main", "work"}), " → vm:main · Ctrl+l Reconnect to vm:work", "vm:work"},
 		{"same as Enter", back(target{"vm", "main"}, nil, []string{"main"}), " → vm:main", "vm:main"},
 		{"ended", back(work, nil, []string{"main"}), " → vm:main", "!vm:work has ended"},
-		{"local", back(target{"local", "x"}, lost, []string{"main"}), " → vm:main · Ctrl+L Reconnect to local:x", "local:x"},
-		{"host not listed", back(other, lost, []string{"main"}), " no connection to new:x · Ctrl+L Reconnect", "new:x"},
+		{"local", back(target{"local", "x"}, lost, []string{"main"}), " → vm:main · Ctrl+l Reconnect to local:x", "local:x"},
+		{"host not listed", back(other, lost, []string{"main"}), " no connection to new:x · Ctrl+l Reconnect", "new:x"},
 	} {
 		if h := plain(tt.m.hint()); !strings.HasSuffix(h, tt.hint) {
 			t.Errorf("%s: hint %q, want %q", tt.name, h, tt.hint)
@@ -445,11 +445,11 @@ func TestReopen(t *testing.T) {
 	// another key puts the message away, not the offer, which typing does
 	m := back(work, lost, []string{"main", "work"})
 	m, _ = m.Update(keyMsg("down"))
-	if h := plain(m.hint()); h != " → vm:main · Ctrl+L Reconnect to vm:work" {
+	if h := plain(m.hint()); h != " → vm:main · Ctrl+l Reconnect to vm:work" {
 		t.Errorf("after a key: hint %q", h)
 	}
 	m, _ = m.Update(textMsg("mai"))
-	if h := plain(m.hint()); strings.Contains(h, "Ctrl+L") {
+	if h := plain(m.hint()); strings.Contains(h, "Ctrl+l") {
 		t.Errorf("while filtering: hint %q", h)
 	}
 	if m, _ = m.Update(keyMsg("ctrl+l")); m.opening == nil || *m.opening != work {
