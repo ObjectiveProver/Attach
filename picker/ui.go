@@ -115,6 +115,8 @@ type model struct {
 	status   string // last error, cleared by the next key
 
 	opening *target // session to open now, until it returns
+	last    *target // the one opened before, which Ctrl+L goes back to
+	lost    bool    // ssh to it failed, now or while it ran; until the next key
 	quit    bool    // leave for the shell
 }
 
@@ -431,9 +433,51 @@ func (m *model) open(exact bool) []cmd {
 		m.status = err.Error()
 		return nil
 	}
+	m.openTarget(t)
+	return nil
+}
+
+func (m *model) openTarget(t target) {
+	m.waiting = ""
 	m.addHost(t.Host)
 	m.opening = &t
-	return nil
+}
+
+// reopen goes back to the last session, whether it was detached from or its
+// connection was lost. It doesn't wait for the host to be listed, but a
+// session known to be gone isn't created again.
+func (m *model) reopen() {
+	if m.last == nil {
+		return
+	}
+	if found, known := m.listed(*m.last); known && !found {
+		m.status = m.last.String() + " has ended"
+		return
+	}
+	m.openTarget(*m.last)
+}
+
+// offersLast tells whether the hint names Ctrl+L. After detaching it waits for
+// the host's answer, as a session that has ended returns in the same way.
+func (m model) offersLast() bool {
+	if m.last == nil {
+		return false
+	}
+	if found, known := m.listed(*m.last); known {
+		return found
+	}
+	i := m.hostIndex(m.last.Host)
+	return m.lost || i < 0 || m.hosts[i].state != hostLoading
+}
+
+// listed tells whether t is among the sessions of its host, which isn't known
+// unless the host is in the list and has answered.
+func (m model) listed(t target) (found, known bool) {
+	i := m.hostIndex(t.Host)
+	if i < 0 || m.hosts[i].state != hostReady {
+		return false, false
+	}
+	return slices.ContainsFunc(m.hosts[i].sessions, func(s session) bool { return s.Name == t.Name }), true
 }
 
 // addHost lists host, and remembers it for every picker, before a session
@@ -520,19 +564,18 @@ func (m model) Update(msg any) (model, []cmd) {
 		return m, nil
 
 	case openedMsg:
-		m.opening = nil
+		m.opening, m.last = nil, &msg.t
 		var ee *exec.ExitError
-		switch {
-		case errors.As(msg.err, &ee) && msg.t.Host != "local" && ee.ExitCode() == 255:
-			m.status = fmt.Sprintf("ssh to %s failed", msg.t.Host)
-		case msg.err != nil && !errors.As(msg.err, &ee):
+		exited := errors.As(msg.err, &ee)
+		m.lost = exited && msg.t.Host != "local" && ee.ExitCode() == 255
+		if msg.err != nil && !exited {
 			m.status = msg.err.Error()
 		}
 		// back from a session: a fresh list, as hosts and sessions change
 		m.input.set("")
 		m.isHost = map[string]bool{}
 		cmds := m.listAll()
-		if m.status == "" && m.config.listsHosts() && m.hostIndex(msg.t.Host) < 0 && !slices.Contains(m.config.hosts, msg.t.Host) {
+		if m.status == "" && !m.lost && m.config.listsHosts() && m.hostIndex(msg.t.Host) < 0 && !slices.Contains(m.config.hosts, msg.t.Host) {
 			m.status = msg.t.Host + " is not listed: it isn't in the config file"
 		}
 		return m, cmds
@@ -542,7 +585,7 @@ func (m model) Update(msg any) (model, []cmd) {
 		return m.edited()
 
 	case keyMsg:
-		m.status = ""
+		m.status, m.lost = "", false
 		if msg != "enter" && msg != "ctrl+o" {
 			m.waiting = "" // any other key takes Enter back
 		}
@@ -556,6 +599,9 @@ func (m model) Update(msg any) (model, []cmd) {
 		case "ctrl+o":
 			cmds := m.open(true)
 			return m, cmds
+		case "ctrl+l":
+			m.reopen()
+			return m, nil
 		case "up", "ctrl+p":
 			m.move(-1)
 			return m, m.checkSoon()
@@ -594,7 +640,7 @@ func (m model) Update(msg any) (model, []cmd) {
 
 // edited filters the list again after a change of the query.
 func (m model) edited() (model, []cmd) {
-	m.status, m.waiting = "", ""
+	m.status, m.waiting, m.lost = "", "", false
 	m.rebuild(true)
 	return m, m.checkSoon()
 }
@@ -644,9 +690,9 @@ func (m model) View() []string {
 	return append(lines, "", truncate(m.hint(), w), rule, truncate(keyHelp(), w))
 }
 
-// keyHelp is the line of keys at the bottom (Ctrl+O is only in the hint, when
-// it makes a difference, as all wouldn't fit in 80 columns): keys bold, what they do
-// dimmed. Bold and faint cancel out in many terminals, so the keys
+// keyHelp is the line of keys at the bottom (Ctrl+O and Ctrl+L are only in the
+// hint, when they make a difference, as all wouldn't fit in 80 columns): keys
+// bold, what they do dimmed. Bold and faint cancel out in many terminals, so the keys
 // aren't dimmed.
 func keyHelp() string {
 	keys := [][2]string{
@@ -662,10 +708,37 @@ func keyHelp() string {
 	return " " + strings.Join(parts, stDim.render(" · "))
 }
 
-// hint says what Enter does, or why it can't.
+// hint says what Enter does, or what went wrong, and while nothing is typed
+// that Ctrl+L goes back to the last session.
 func (m model) hint() string {
+	s := m.enterHint()
+	if m.query() != "" || !m.offersLast() {
+		return s
+	}
+	does := " Reconnect to " + m.last.String()
+	if m.status == "" {
+		if m.lost {
+			does = " Reconnect" // to the session just named
+		} else if t, err, wait := m.target(false); err == nil && wait == pendingNothing && t == *m.last {
+			return s // as Enter does
+		}
+	}
+	if s == "" {
+		s = " "
+	} else {
+		s += stDim.render(" · ")
+	}
+	return s + stKey.render("Ctrl+L") + stDim.render(does)
+}
+
+// enterHint says what Enter does, or why it can't.
+func (m model) enterHint() string {
 	if m.status != "" {
 		return " " + stFailed.render(m.status)
+	}
+	if m.lost && m.offersLast() {
+		// ssh doesn't tell if there was a connection before
+		return " " + stWarn.render("no connection to "+m.last.String())
 	}
 	if m.waiting != "" {
 		return " " + stDim.render("looking up "+m.waiting+"…")
@@ -681,19 +754,8 @@ func (m model) hint() string {
 		return " " + stWarn.render(err.Error())
 	}
 	s := " " + stPrompt.render("→") + " " + stHost.render(t.Host) + ":" + t.Name
-	for _, h := range m.hosts {
-		if h.name != t.Host || h.state != hostReady {
-			continue
-		}
-		found := false
-		for _, se := range h.sessions {
-			if se.Name == t.Name {
-				found = true
-			}
-		}
-		if !found {
-			s += stDim.render(" (new session)")
-		}
+	if found, known := m.listed(t); known && !found {
+		s += stDim.render(" (new session)")
 	}
 	// a session typed in full, but with a name that matches another
 	if x, err, _ := m.target(true); err == nil && x != t && strings.Contains(m.query(), ":") {

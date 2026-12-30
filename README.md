@@ -198,6 +198,11 @@ the line under it always says what Enter will open.
   tab title follows: it is `attach` while the list is shown, and `host:name`
   in a session until a program there (such as the shell's prompt) sets its
   own.
+- **Ctrl+L** goes back to the last session opened in that window, whether it
+  was detached from or its connection was lost, as when the laptop's lid was
+  closed. In the second case the list comes back with `no connection to
+  my-server:work · Ctrl+L Reconnect`; if the network isn't up yet, the same
+  key tries again. A session that has ended isn't created again.
 - **Esc** (or Ctrl+C) starts a normal shell instead.
 
 The picker runs on the machine where the terminal app runs (macOS on Apple
