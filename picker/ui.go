@@ -111,7 +111,7 @@ type model struct {
 	isHost   map[string]bool // cached host checks of queries
 	checking map[string]bool
 	waiting  string // query Enter was pressed on, until it is known what it opens
-	exact    bool   // and it was Ctrl+O instead
+	exact    bool   // and it was Ctrl+o instead
 	status   string // last error, cleared by the next key
 
 	opening *target // session to open now, until it returns
@@ -360,7 +360,7 @@ const (
 )
 
 // target returns what Enter opens now, unless something is pending. With
-// exact it's what Ctrl+O opens: the query as typed, whatever it matches.
+// exact it's what Ctrl+o opens: the query as typed, whatever it matches.
 func (m model) target(exact bool) (target, error, pending) {
 	q, pick := m.query(), m.selectedKey()
 	if exact {
@@ -411,7 +411,7 @@ func (m *model) checkNow(q string) []cmd {
 	return []cmd{func() any { return hostCheckMsg{q, c.isHost(q)} }}
 }
 
-// open opens what Enter (or with exact Ctrl+O) means now, or once that is
+// open opens what Enter (or with exact Ctrl+o) means now, or once that is
 // known. (The methods that change the model are called before Update returns
 // it: in "return m, m.open()" Go doesn't say which of the two is evaluated
 // first.)
@@ -690,7 +690,7 @@ func (m model) View() []string {
 	return append(lines, "", truncate(m.hint(), w), rule, truncate(keyHelp(), w))
 }
 
-// keyHelp is the line of keys at the bottom (Ctrl+O and Ctrl+l are only in the
+// keyHelp is the line of keys at the bottom (Ctrl+o and Ctrl+l are only in the
 // hint, when they make a difference, as all wouldn't fit in 80 columns): keys
 // bold, what they do dimmed. Bold and faint cancel out in many terminals, so the keys
 // aren't dimmed.
@@ -698,7 +698,7 @@ func keyHelp() string {
 	keys := [][2]string{
 		{"Enter", "Attach or create session"},
 		{"Tab", "Autocomplete"},
-		{"Ctrl+R", "Refresh"},
+		{"Ctrl+r", "Refresh"},
 		{"Esc", "Skip"},
 	}
 	parts := make([]string, len(keys))
@@ -759,7 +759,7 @@ func (m model) enterHint() string {
 	}
 	// a session typed in full, but with a name that matches another
 	if x, err, _ := m.target(true); err == nil && x != t && strings.Contains(m.query(), ":") {
-		s += stDim.render(" · ") + stKey.render("Ctrl+O") + stDim.render(" "+x.String())
+		s += stDim.render(" · ") + stKey.render("Ctrl+o") + stDim.render(" "+x.String())
 	}
 	return s
 }

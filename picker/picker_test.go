@@ -363,7 +363,7 @@ func TestHostGivenTwice(t *testing.T) {
 	}
 }
 
-// Ctrl+O opens the query as typed, also if it matches a session.
+// Ctrl+o opens the query as typed, also if it matches a session.
 func TestOpenAsTyped(t *testing.T) {
 	for q, want := range map[string]string{
 		"box:wor": "box:wor", // not box:work
@@ -382,10 +382,10 @@ func TestOpenAsTyped(t *testing.T) {
 		}
 	}
 	m := testModel("box:wor")
-	if h := plain(m.hint()); h != " → box:work · Ctrl+O box:wor" {
+	if h := plain(m.hint()); h != " → box:work · Ctrl+o box:wor" {
 		t.Errorf("hint %q", h)
 	}
-	if h := plain(testModel("box:work").hint()); strings.Contains(h, "Ctrl+O") {
+	if h := plain(testModel("box:work").hint()); strings.Contains(h, "Ctrl+o") {
 		t.Errorf("hint %q", h)
 	}
 }

@@ -240,7 +240,7 @@ const resumeTokenEnv = "OSC7577_TOKEN"
 // it detaches, but not when the connection was lost (the laptop slept,
 // the network dropped), and the session's modes would stay on, below
 // what the picker sets and undoes for itself: mouse reports and
-// Ctrl+C as escape sequences in the next session or the shell left for.
+// Ctrl+c as escape sequences in the next session or the shell left for.
 func runSession(c *exec.Cmd, title string, in io.Reader, out io.Writer) error {
 	c.Stdin, c.Stdout, c.Stderr = in, out, os.Stderr
 	// the token would have the terminal start what runs in the session,

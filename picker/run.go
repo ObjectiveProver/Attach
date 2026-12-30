@@ -55,7 +55,7 @@ func run(m model) (err error) {
 		t.leave()
 	}()
 
-	// SIGINT is caught to do nothing: in the picker Ctrl+C is a key, and
+	// SIGINT is caught to do nothing: in the picker Ctrl+c is a key, and
 	// pressed while ssh is still connecting it is meant for ssh only. Not
 	// ignored, as ssh would then ignore it too.
 	signals := make(chan os.Signal, 8)

@@ -321,7 +321,7 @@ func (s *emulated) text() string { return strings.TrimRight(strings.Join(s.lines
 
 // However the picker is left, the terminal is as it was before.
 func TestLeavesTerminalClean(t *testing.T) {
-	for name, key := range map[string]string{"Esc": "\x1b", "Ctrl+C": "\x03"} {
+	for name, key := range map[string]string{"Esc": "\x1b", "Ctrl+c": "\x03"} {
 		t.Run(name, func(t *testing.T) {
 			c := run80x24(t, "")
 			if s := c.screen(); s.alt != 1 || s.title != pickerTitle || s.modes["25"] || !s.modes["2004"] {
@@ -444,7 +444,7 @@ func TestTypedBeforeStart(t *testing.T) {
 	}
 }
 
-// Ctrl+C while ssh still connects, when the terminal makes it a signal for
+// Ctrl+c while ssh still connects, when the terminal makes it a signal for
 // everything that runs there, ends ssh and brings the list back.
 func TestInterruptConnecting(t *testing.T) {
 	c := run80x24(t, `trap - INT; echo "connecting, time $(grep -c . "$HOME/opened")"; exec sleep 30`)

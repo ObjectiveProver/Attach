@@ -25,7 +25,7 @@ Tanner, with these changes:
   escape sequence. Attach recognises it (and xterm's modifyOtherKeys form)
   instead of only the plain byte, and never inside pasted text.
 - **The screen comes back on reattach.** The server keeps the last 1 MiB of
-  output and replays it, instead of leaving a blank screen until Ctrl+L is
+  output and replays it, instead of leaving a blank screen until Ctrl+l is
   pressed. Terminal modes the program had set (bracketed paste, mouse,
   keyboard protocol, alternate screen) are restored too. The bell,
   notifications and clipboard changes are not repeated.
@@ -163,7 +163,7 @@ sessions on several machines:
 
  → my-server:work
  ──────────────────────────────────────────────────────────────────
- Enter Attach or create session · Tab Autocomplete · Ctrl+R Refresh · Esc Skip
+ Enter Attach or create session · Tab Autocomplete · Ctrl+r Refresh · Esc Skip
 ```
 
 Sessions are listed under their host, most recently used first, with
@@ -185,14 +185,14 @@ the line under it always says what Enter will open.
   own `HostName`), or a name that resolves (`/etc/hosts`, DNS, Tailscale's
   MagicDNS...). For any other host that matches a listed session, such as
   one only reachable through a jump host, end it with `:`, e.g. `box.lan:`.
-- **Ctrl+O** opens exactly what was typed, to create a session whose name
+- **Ctrl+o** opens exactly what was typed, to create a session whose name
   matches another: with `box:work` in the list, `box:wor` and Enter opens
-  `box:work`, and Ctrl+O creates `box:wor`.
+  `box:work`, and Ctrl+o creates `box:wor`.
 - Pressed before the hosts have answered, Enter waits for them if what it
   opens depends on it. Any other key takes it back.
 - **Tab** copies the highlighted entry into the filter, to edit it into
   a new `host:name`.
-- **Up/Down** (or Ctrl+P/Ctrl+N) and Page Up/Down move, **Ctrl+R** asks
+- **Up/Down** (or Ctrl+p/Ctrl+n) and Page Up/Down move, **Ctrl+r** asks
   the hosts again.
 - **Detaching** brings the list back, so the window stays open. The window or
   tab title follows: it is `attach` while the list is shown, and `host:name`
@@ -203,7 +203,7 @@ the line under it always says what Enter will open.
   closed. In the second case the list comes back with `no connection to
   my-server:work · Ctrl+l Reconnect`; if the network isn't up yet, the same
   key tries again. A session that has ended isn't created again.
-- **Esc** (or Ctrl+C) starts a normal shell instead.
+- **Esc** (or Ctrl+c) starts a normal shell instead.
 
 The picker runs on the machine where the terminal app runs (macOS on Apple
 Silicon, or x86-64 Linux) and reaches the others over SSH. It needs:
@@ -260,7 +260,7 @@ kept.
   created: one that exists stays where it is.
 - A directory starts with `/` or `~/`, the home on the session's host. It is
   the rest of the line as it is, spaces included, without quotes.
-- The file is read when the picker starts, on Ctrl+R and when a session is
+- The file is read when the picker starts, on Ctrl+r and when a session is
   left. A line that is wrong is skipped, and the first one is reported under
   the list.
 - **Version:** the number is that of the file's format, not of Attach. A file
