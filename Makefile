@@ -73,9 +73,12 @@ ${BIN}: *.c
 		${LDFLAGS_STATIC} ${LDFLAGS_STD} -o $@
 	${STRIP} $@
 
-static build: ${BIN}
+static: ${BIN}
 
 picker: ${PICKER_BINS}
+
+# everything kept in bin; all leaves out the picker, so it doesn't need Go
+build: ${BIN} ${PICKER_BINS}
 
 # static (no cgo), without build paths, debug info or the commit, so that the
 # same sources always give the same binary

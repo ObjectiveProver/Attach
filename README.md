@@ -344,6 +344,8 @@ This builds `bin/darwin-arm64/attach-picker` and
 Go builds both. Add a platform to `PICKER_PLATFORMS` in the `Makefile`
 to build more.
 
+`make build` builds everything: `attach` and the picker for each platform.
+
 For development:
 
 - `make debug` builds `./attach` with debug output: run
