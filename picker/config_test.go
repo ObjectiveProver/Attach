@@ -196,6 +196,7 @@ func TestConfigLocalIsSelf(t *testing.T) {
 func TestOpenNotInConfig(t *testing.T) {
 	dir := t.TempDir()
 	m := testModel("new:x")
+	m.width = 80
 	m.config.path = filepath.Join(dir, "config")
 	m.memory = memory{filepath.Join(dir, "hosts")}
 	if err := os.WriteFile(m.config.path, []byte("version 2\nvm\n"), 0o644); err != nil {

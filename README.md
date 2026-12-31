@@ -202,7 +202,8 @@ the line under it always says what Enter will open.
   was detached from or its connection was lost, as when the laptop's lid was
   closed. In the second case the list comes back with `no connection to
   my-server:work · Ctrl+l Reconnect`; if the network isn't up yet, the same
-  key tries again. A session that has ended isn't created again.
+  key tries again. The line under the list keeps offering it, also while
+  something is typed. A session that has ended isn't created again.
 - **Esc** (or Ctrl+c) starts a normal shell instead.
 
 The picker runs on the machine where the terminal app runs (macOS on Apple

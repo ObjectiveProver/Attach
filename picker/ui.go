@@ -117,6 +117,7 @@ type model struct {
 	opening *target // session to open now, until it returns
 	last    *target // the one opened before, which Ctrl+l goes back to
 	lost    bool    // ssh to it failed, now or while it ran; until the next key
+	offered bool    // the hint names Ctrl+l, as last may still be there
 	quit    bool    // leave for the shell
 }
 
@@ -457,19 +458,6 @@ func (m *model) reopen() {
 	m.openTarget(*m.last)
 }
 
-// offersLast tells whether the hint names Ctrl+l. After detaching it waits for
-// the host's answer, as a session that has ended returns in the same way.
-func (m model) offersLast() bool {
-	if m.last == nil {
-		return false
-	}
-	if found, known := m.listed(*m.last); known {
-		return found
-	}
-	i := m.hostIndex(m.last.Host)
-	return m.lost || i < 0 || m.hosts[i].state != hostLoading
-}
-
 // listed tells whether t is among the sessions of its host, which isn't known
 // unless the host is in the list and has answered.
 func (m model) listed(t target) (found, known bool) {
@@ -531,6 +519,10 @@ func (m model) Update(msg any) (model, []cmd) {
 			h.state, h.err, h.sessions = hostReady, "", msg.sessions
 			h.unconfirmed = false
 		}
+		if m.last != nil && m.last.Host == msg.host {
+			found, known := m.listed(*m.last)
+			m.offered = found || !known
+		}
 		m.rebuild(false)
 		if m.waiting != "" {
 			cmds := m.open(m.exact)
@@ -575,6 +567,9 @@ func (m model) Update(msg any) (model, []cmd) {
 		m.input.set("")
 		m.isHost = map[string]bool{}
 		cmds := m.listAll()
+		// after detaching the host's answer decides, if it is asked: a
+		// session that has ended returns in the same way
+		m.offered = m.lost || m.hostIndex(msg.t.Host) < 0
 		if m.status == "" && !m.lost && m.config.listsHosts() && m.hostIndex(msg.t.Host) < 0 && !slices.Contains(m.config.hosts, msg.t.Host) {
 			m.status = msg.t.Host + " is not listed: it isn't in the config file"
 		}
@@ -691,7 +686,7 @@ func (m model) View() []string {
 }
 
 // keyHelp is the line of keys at the bottom (Ctrl+o and Ctrl+l are only in the
-// hint, when they make a difference, as all wouldn't fit in 80 columns): keys
+// hint, when there is something they open, as all wouldn't fit in 80 columns): keys
 // bold, what they do dimmed. Bold and faint cancel out in many terminals, so the keys
 // aren't dimmed.
 func keyHelp() string {
@@ -708,27 +703,24 @@ func keyHelp() string {
 	return " " + strings.Join(parts, stDim.render(" · "))
 }
 
-// hint says what Enter does, or what went wrong, and while nothing is typed
-// that Ctrl+l goes back to the last session.
+// hint says what Enter does, or what went wrong, and that Ctrl+l goes back to
+// the last session. That stays while something is typed: if both don't fit,
+// the session isn't named, and then the first part is cut.
 func (m model) hint() string {
 	s := m.enterHint()
-	if m.query() != "" || !m.offersLast() {
+	if !m.offered {
 		return s
 	}
-	does := " Reconnect to " + m.last.String()
-	if m.status == "" {
-		if m.lost {
-			does = " Reconnect" // to the session just named
-		} else if t, err, wait := m.target(false); err == nil && wait == pendingNothing && t == *m.last {
-			return s // as Enter does
-		}
+	offer := " "
+	if s != "" {
+		offer = stDim.render(" · ")
 	}
-	if s == "" {
-		s = " "
-	} else {
-		s += stDim.render(" · ")
+	offer += stKey.render("Ctrl+l") + stDim.render(" Reconnect")
+	named := m.lost && m.status == "" // by the first part
+	if to := stDim.render(" to " + m.last.String()); !named && textWidth(s+offer+to) <= m.width {
+		offer += to
 	}
-	return s + stKey.render("Ctrl+l") + stDim.render(does)
+	return truncate(s, max(0, m.width-textWidth(offer))) + offer
 }
 
 // enterHint says what Enter does, or why it can't.
@@ -736,7 +728,7 @@ func (m model) enterHint() string {
 	if m.status != "" {
 		return " " + stFailed.render(m.status)
 	}
-	if m.lost && m.offersLast() {
+	if m.lost && m.offered {
 		// ssh doesn't tell if there was a connection before
 		return " " + stWarn.render("no connection to "+m.last.String())
 	}

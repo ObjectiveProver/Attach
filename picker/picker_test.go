@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -390,8 +391,8 @@ func TestOpenAsTyped(t *testing.T) {
 	}
 }
 
-// Ctrl+l opens the last session again, and the hint offers it when it differs
-// from what Enter does and the session is known to be there.
+// Ctrl+l opens the last session again, and the hint offers it unless the
+// session has ended, or may have and its host hasn't answered.
 func TestReopen(t *testing.T) {
 	lost := exec.Command("sh", "-c", "exit 255").Run()
 	// the picker after a session returned, with vm's sessions listed again
@@ -420,7 +421,7 @@ func TestReopen(t *testing.T) {
 		{"lost, gone since", back(work, lost, []string{}), " → vm:main (new session)", "!vm:work has ended"},
 		{"returned", back(work, nil, nil), " asking hosts", "vm:work"},
 		{"detached", back(work, nil, []string{"main", "work"}), " → vm:main · Ctrl+l Reconnect to vm:work", "vm:work"},
-		{"same as Enter", back(target{"vm", "main"}, nil, []string{"main"}), " → vm:main", "vm:main"},
+		{"same as Enter", back(target{"vm", "main"}, nil, []string{"main"}), " → vm:main · Ctrl+l Reconnect to vm:main", "vm:main"},
 		{"ended", back(work, nil, []string{"main"}), " → vm:main", "!vm:work has ended"},
 		{"local", back(target{"local", "x"}, lost, []string{"main"}), " → vm:main · Ctrl+l Reconnect to local:x", "local:x"},
 		{"host not listed", back(other, lost, []string{"main"}), " no connection to new:x · Ctrl+l Reconnect", "new:x"},
@@ -442,18 +443,45 @@ func TestReopen(t *testing.T) {
 		}
 	}
 
-	// another key puts the message away, not the offer, which typing does
+	// other keys put the message away, not the offer, whether vm has
+	// answered or not
+	hint := func(when string, m model, want string) {
+		t.Helper()
+		if h := plain(m.hint()); h != want {
+			t.Errorf("%s: hint %q, want %q", when, h, want)
+		}
+	}
+	const offer = " · Ctrl+l Reconnect to vm:work"
 	m := back(work, lost, []string{"main", "work"})
 	m, _ = m.Update(keyMsg("down"))
-	if h := plain(m.hint()); h != " → vm:main · Ctrl+l Reconnect to vm:work" {
-		t.Errorf("after a key: hint %q", h)
-	}
+	hint("after a key", m, " → vm:main"+offer)
 	m, _ = m.Update(textMsg("mai"))
-	if h := plain(m.hint()); strings.Contains(h, "Ctrl+l") {
-		t.Errorf("while filtering: hint %q", h)
-	}
+	hint("while filtering", m, " → vm:main"+offer)
 	if m, _ = m.Update(keyMsg("ctrl+l")); m.opening == nil || *m.opening != work {
 		t.Errorf("while filtering: opening %v", m.opening)
+	}
+	m, _ = back(work, lost, nil).Update(textMsg("vm:work"))
+	hint("not answered", m, " → vm:work"+offer)
+
+	// nor does asking the hosts again, until the session turns out to be gone
+	m = back(work, nil, []string{"main", "work"})
+	m, _ = m.Update(keyMsg("ctrl+r"))
+	if h := plain(m.hint()); !strings.HasSuffix(h, offer) {
+		t.Errorf("asking again: hint %q", h)
+	}
+	m, _ = m.Update(listedMsg{m.gen, "vm", []session{{Name: "main"}}, nil})
+	hint("ended", m, " → vm:main")
+
+	// in a narrow window the offer is what stays
+	m = back(work, nil, []string{"main", "work"})
+	m, _ = m.Update(textMsg("vm:wor"))
+	hint("wide", m, " → vm:work · Ctrl+o vm:wor"+offer)
+	for w, want := range map[int]string{
+		50: " → vm:work · Ctrl+o vm:wor · Ctrl+l Reconnect",
+		40: " → vm:work · Ctrl+o … · Ctrl+l Reconnect",
+	} {
+		m.width = w
+		hint(fmt.Sprint(w, " columns"), m, want)
 	}
 }
 
